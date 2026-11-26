@@ -45,7 +45,7 @@ ACTIVE_SIGNAL_CONFIGS = [
     # ("Abdomen", "#10b981", 0.1, 2, 90, 0, 80),  # Y-axis: 0-80
     ("SpO2", "#06b6d4", 1.5, 12, 50, 60, 110),  # Y-axis: 60-110
     ("Pulse", "#f97316", 0.0, 0, 30, 40, 140),  # Y-axis: 40-140
-    ("Body Movement", "#8b5cf6", 0.1, 5, 20, 0, 100),  # Y-axis: 0-100
+    ("Body Movement", "#22c55e", 0.1, 5, 20, 0, 100),  # Y-axis: 0-100
 ]
 ACTIVE_SIGNAL_NAMES = tuple(name for name, *_rest in ACTIVE_SIGNAL_CONFIGS)
 SIGNAL_Y_RANGES = {
@@ -67,7 +67,7 @@ AUTO_RANGE_OUTLIER_IQR_FACTOR = 3.0
 AUTO_RANGE_MIN_KEEP_FRACTION = 0.5
 
 # Smooth auto-scaling settings for Airflow and Thorax.
-AXIS_SMOOTH_ENABLED = True
+AXIS_SMOOTH_ENABLED = False  # unused while CLASSIC_PLOT_LOGIC = True
 AXIS_SMOOTH_CHARTS = {"Airflow", "Thorax"}
 AXIS_SMOOTH_MARGIN = 0.08
 AXIS_SMOOTH_NORMAL_REACH = 1.5

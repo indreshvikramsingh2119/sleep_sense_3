@@ -2473,8 +2473,6 @@ class SleepSenseDashboard(QMainWindow):
         if os.path.exists(qss_file):
             with open(qss_file, 'r') as f:
                 stylesheet += f.read()
-        else:
-            print(f"Warning: Stylesheet file '{qss_file}' not found!")
         
         self.setStyleSheet(stylesheet)
 

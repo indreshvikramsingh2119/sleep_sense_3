@@ -108,7 +108,7 @@ class DatabaseWindow(QDialog):
                 background-color: #f8f9fa;
             }
             QWidget {
-                font-family: 'Segoe UI', Arial, sans-serif;
+                font-family: 'Helvetica Neue', 'Segoe UI', Arial, sans-serif;
                 font-size: 13px;
                 color: #2c3e50;
             }

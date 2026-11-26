@@ -48,6 +48,26 @@ try:
     from src.components.airflow_display_processing import enhance_airflow_for_graph_and_detection
 except ImportError:
     enhance_airflow_for_graph_and_detection = None
+try:
+    from src.components.airflow_display_processing import enhance_airflow_shared
+except ImportError:
+    enhance_airflow_shared = None
+
+
+def _enhance_airflow(values: np.ndarray, rate_hz: float) -> np.ndarray | None:
+    """Airflow exactly as the chart draws it: ONE function + ONE parameter set."""
+    if enhance_airflow_shared is not None:
+        return enhance_airflow_shared(values, rate_hz)
+    if enhance_airflow_for_graph_and_detection is None:
+        return None
+    print("WARNING: airflow_display_processing.py has no enhance_airflow_shared; using the built-in copy of the settings")
+    return enhance_airflow_for_graph_and_detection(
+        values, amplitude=1.10, max_limit=None, spike_threshold=15.0,
+        kernel_size=int(round(0.88 * max(float(rate_hz), 1.0))) | 1,
+        low_protect_margin=2.0, keep_integer=False,
+        savgol_window=int(round(0.88 * max(float(rate_hz), 1.0))) | 1,
+        savgol_order=3,
+    )
 
 
 SKIP_MINUTES = 2.0
@@ -63,7 +83,7 @@ CANDIDATE_WINDOW_SEC = 1.0
 CORE_MIN_SEC = 3.0
 # AASM: event continues as long as airflow stays below the hypopnea floor (30%).
 EVENT_BOUNDARY_DROP_PERCENT = 30.0
-MERGE_GAP_SEC = 0.0
+MERGE_GAP_SEC = 2.0
 PULSE_FLATLINE_STD_BPM = 1.5
 PULSE_FLATLINE_MIN_UNIQUE_RATIO = 0.05
 PULSE_HOLD_INTERVAL_SEC = 16.0
@@ -114,14 +134,16 @@ CENTRAL_APNEA_AMPLITUDE_CONFIRM_RATIO = 0.08
 EFFORT_NOISE_FLOOR_PERCENTILE = 10.0
 EFFORT_NOISE_MARGIN = 1.25
 EFFORT_MIN_BELT_SNR = 6.0
-CSA_REQUIRE_EXTRA_CRITERIA = False
-CSA_MIN_DURATION_SEC = 20.0
-CSA_DESAT_MIN_PT = 3.0
+# Adults: central apnea = apnea (>= MIN_EVENT_SEC) + absent effort. The pediatric 20 s / 3 pt extra rule is not used.
 UNTYPED_APNEA_LABEL = "BEST_GUESS"
+# True : an apnea is still scored when no usable effort belt exists (it is labelled APNEA, type unknown).
+# False: when the effort belt is missing/too weak for the WHOLE recording, apnea is NOT scored; the airflow
+#        events go to the review list instead.
+SCORE_APNEA_WITHOUT_EFFORT = False
 _EFFORT_NOISE_COUNTS = 0.0
 _SCORED_LABELS = {"OSA", "CSA", "MSA", "APNEA", "HYPOPNEA"}
 DESAT_DROP_PERCENT = 3.0
-DESAT_LINK_WINDOW_SEC = 30.0
+DESAT_LINK_WINDOW_SEC = 45.0
 # SpO2 sensor dropout handling. A short no-signal interval makes a linked
 # desaturation unknown rather than proving that no desaturation occurred.
 SPO2_DROPOUT_MIN_SEC = 3.0
@@ -136,6 +158,14 @@ DESAT_BASELINE_LOOKBACK_SEC = 60.0   # how far back the pre-desat baseline is ta
 # once a desaturation has started it runs on the normal baseline, so a long
 # event is not truncated when SpO2 sits at its new low level.
 DESAT_RECENT_BASELINE_SEC = 20.0
+# Pichhle DESAT_BASELINE_LOOKBACK_SEC ka kaunsa level "dip se pehle ka SpO2" maana jaye.
+# 0.50 = median (strict). 0.90 = jahan SpO2 aam taur par rehta hai. AASM exact baseline tay nahi karta -> policy choice.
+DESAT_BASELINE_QUANTILE = 0.90
+# Onset rule ke liye pichhle 20 s ka level. 0.50 = moderate (ODI ~5.7/h). 0.90 = zyada sensitive (ODI ~11.3/h).
+DESAT_RECENT_QUANTILE = 0.50
+# True  = onset guard ON : fall recent 20 s level se bhi >= drop hona chahiye (drift / +-2 jitter filter).
+# False = onset guard OFF: sirf AASM-style "pre-event baseline" (60 s p90) rule.
+DESAT_ONSET_GUARD = False
 
 # ---------------------------------------------------------------------------
 # Adjustable analysis parameters (Settings -> Analysis parameters bridge)
@@ -437,6 +467,13 @@ ROLLING_BASELINE_WINDOW_SEC = 120.0  # AASM pre-event baseline window
 ROLLING_BASELINE_STEP_SEC = 1.0    # baseline recomputed on a 1 s grid
 BASELINE_CV_THRESHOLD = 0.25       # stable vs unstable window
 BASELINE_EXCLUDE_FIRST_SEC = 45.0
+# Big body movements / arousal gasps are NOT "stable breathing". Their huge
+# airflow swings must never become the baseline that the next 2 minutes are
+# compared against (they inflate it and turn normal shallow breathing into
+# fake "apneas"). Seconds around a movement burst are excluded as baseline
+# SOURCES only; the events themselves are still scored there.
+BASELINE_MOVEMENT_EXCLUDE_THRESHOLD = 4.0  # body_movement units (% of 1 g)
+BASELINE_MOVEMENT_EXCLUDE_PAD_SEC = 6.0    # also drop this long before/after
 # The 5 s breath window is right for measuring breathing amplitude, but it
 # SMEARS the edges of a flat stretch (~2.5 s lost per side), so a genuine 11 s
 # apnea measures as 7 s and fails the 10 s rule. Apnea-core DURATION is
@@ -714,12 +751,39 @@ def _continuous_breath_amplitude(
     return (upper - lower).to_numpy(dtype=float)
 
 
+def _movement_burst_mask(
+    body_movement: np.ndarray | None,
+    fs: float,
+    n: int,
+    threshold: float = BASELINE_MOVEMENT_EXCLUDE_THRESHOLD,
+    pad_sec: float = BASELINE_MOVEMENT_EXCLUDE_PAD_SEC,
+) -> np.ndarray | None:
+    """True for every sample within ``pad_sec`` of a body-movement burst.
+
+    A burst = the 1 s rolling maximum of body_movement exceeds ``threshold``.
+    Returns None when there is no usable movement channel, so the baseline
+    then behaves exactly as before.
+    """
+    if body_movement is None or n <= 0:
+        return None
+    movement = np.nan_to_num(np.asarray(body_movement, dtype=float), nan=0.0)
+    if movement.size != n or not np.any(movement > threshold):
+        return None
+    one_sec = max(1, int(round(fs)))
+    burst = (
+        pd.Series(movement).rolling(one_sec, center=True, min_periods=1).max().to_numpy() > threshold
+    ).astype(float)
+    pad_window = 2 * int(round(fs * pad_sec)) + 1
+    return pd.Series(burst).rolling(pad_window, center=True, min_periods=1).max().to_numpy() > 0
+
+
 def _rolling_aasm_baseline(
     amplitude: np.ndarray,
     fs: float,
     window_sec: float = ROLLING_BASELINE_WINDOW_SEC,
     cv_threshold: float = BASELINE_CV_THRESHOLD,
     step_sec: float = ROLLING_BASELINE_STEP_SEC,
+    exclude_mask: np.ndarray | None = None,
 ) -> np.ndarray:
     """AASM-style baseline for every sample: the mean breathing amplitude of
     the PRECEDING 2 minutes; if that window is unstable (CV > 0.25), the 90th
@@ -737,6 +801,10 @@ def _rolling_aasm_baseline(
     amp_source = amp.copy()
     exclude_points = min(n, int(round(fs * BASELINE_EXCLUDE_FIRST_SEC)))
     amp_source[:exclude_points] = np.nan
+    if exclude_mask is not None:
+        exclude_mask = np.asarray(exclude_mask, dtype=bool)
+        if exclude_mask.shape == amp_source.shape:
+            amp_source[exclude_mask] = np.nan
     global_fallback = float(np.nanmedian(amp_source)) if np.any(np.isfinite(amp_source)) else float(np.nanmedian(amp))
 
     series = pd.Series(amp_source)
@@ -1292,7 +1360,7 @@ def _effort_baseline_amplitude(values: np.ndarray, fs: float) -> float:
     Uses a HIGH percentile of the per-breath spread, not the median: a study
     full of events spends much of its time in reduced breathing, so a median
     baseline is dragged down by the very events being measured. The 90th
-    percentile represents the patient's normal breathing.
+    percentile represents the patient's normal breathing. 
     """
     series = _drop_nan_1d(values)
     if len(series) == 0:
@@ -1631,7 +1699,7 @@ def _build_debug_summary(
 ) -> list[str]:
     return [
         f"baseline_source={baseline_source}",
-        "baseline_mode=hourly_window_only",
+        "baseline_mode=rolling_120s_pre_event_amplitude (hourly values below are legacy reference only)",
         f"baseline_reference_first_window={baseline_airflow_reference:.2f}",
         f"stable_min_airflow={stable_min_airflow:.2f}",
         f"reduction_scale=percent_drop_from_baseline",
@@ -1705,11 +1773,11 @@ def _write_text_report(result: dict[str, Any], recording_path: str | Path, outpu
 
     lines: list[str] = [
         f"report_type=rule_based_apnea_detection | source_recording={recording_path} | generated_date={generated_dt.strftime('%Y-%m-%d')} | generated_time={generated_dt.strftime('%H:%M:%S')}",
-        "formula=legacy_candidate_scan_drop_percent=((window_baseline-analysis_peak_envelope)/window_baseline)*100",
+        "formula=drop_percent=(1-event_amplitude/rolling_baseline_amplitude)*100 | amplitude=rolling max-min over a 5 s window | baseline=mean (or p90 if unstable) of the preceding 120 s, movement bursts excluded",
         f"label_rules=AASM | Hypopnea:>={AASM_HYPOPNEA_DROP_PERCENT:.0f}%+spo2_desat>={AASM_HYPOPNEA_SPO2_DESAT_MIN:.0f}% | Apnea:>={AASM_APNEA_DROP_PERCENT:.0f}%(OSA/CSA/MSA by effort) | min_event_sec={MIN_EVENT_SEC:.1f}",
-        "baseline_note=detection_uses_hourly_or_remainder_window_peak_baselines_not_one_combined_average",
+        "baseline_note=detection_uses_rolling_120s_pre_event_amplitude_baseline | hourly_peak_baselines_below_are_legacy_reference_only_not_used_for_detection",
         f"baseline_source={result.get('baseline_source', '--')}",
-        "hourly_peak_baselines:",
+        "hourly_peak_baselines (legacy reference only, NOT used for detection):",
     ]
 
     hourly_peak_baselines = result.get("hourly_peak_baselines", [])
@@ -1797,7 +1865,7 @@ def _meets_active_event_rules(event: dict[str, Any], effort_classifiable: bool) 
             and float(event.get("spo2_drop", 0.0) or 0.0)
             >= AASM_HYPOPNEA_SPO2_DESAT_MIN
         )
-    if label not in {"OSA", "CSA", "MSA"}:
+    if label not in {"OSA", "CSA", "MSA", "APNEA"}:
         return False
     if drop_percent < AASM_APNEA_DROP_PERCENT:
         return False
@@ -1847,13 +1915,13 @@ def _spo2_dropout_supports_hypopnea(time_sec, spo2, start_index, end_index):
     if not np.any(baseline_mask) or not np.any(recent_mask):
         return False
 
-    pre_event_baseline = float(np.median(s[baseline_mask]))
+    pre_event_baseline = float(np.quantile(s[baseline_mask], DESAT_BASELINE_QUANTILE))
     last_before_dropout = float(s[recent_mask][-1])
     return (pre_event_baseline - last_before_dropout) >= SPO2_DROPOUT_MIN_DECLINE_PT
 
 
 def _raw_spo2_dip(time_sec, spo2, start_sec, end_sec):
-    """Return the raw pre-event median minus the nearby SpO2 minimum."""
+    """Return the raw pre-event baseline minus the nearby SpO2 minimum."""
     if spo2 is None:
         return 0.0
     t = np.asarray(time_sec, dtype=float)
@@ -1870,7 +1938,7 @@ def _raw_spo2_dip(time_sec, spo2, start_sec, end_sec):
     )
     if not pre.any() or not post.any():
         return 0.0
-    return float(np.nanmedian(s[pre]) - np.nanmin(s[post]))
+    return float(np.nanquantile(s[pre], DESAT_BASELINE_QUANTILE) - np.nanmin(s[post]))
 
 
 def detect_desaturations(
@@ -1878,7 +1946,7 @@ def detect_desaturations(
     spo2: np.ndarray,
     lookback_sec: float | None = None,
     drop_percent: float | None = None,
-    min_event_sec: float = 0.0,
+    min_event_sec: float = 3.0,
 ) -> list[dict[str, Any]]:
     """Detect AASM-style desaturation events from SpO2.
 
@@ -1919,11 +1987,13 @@ def detect_desaturations(
     # previous dip cannot drag down the baseline of the next event.
     min_valid = max(1, int(round(lookback_samples * 0.2)))
 
-    def _trailing_median(values: np.ndarray, window: int, min_periods: int) -> np.ndarray:
+    def _trailing_median(
+        values: np.ndarray, window: int, min_periods: int, quantile: float = 0.50
+    ) -> np.ndarray:
         return (
             pd.Series(values)
             .rolling(window=window, min_periods=min_periods)
-            .quantile(0.50)
+            .quantile(quantile)
             .shift(1)
             .to_numpy(dtype=float)
         )
@@ -1949,7 +2019,10 @@ def detect_desaturations(
         threshold = float(drop_percent)
         shallow = (baseline - value) < threshold                 # ends a desaturation
         deep = ~shallow
-        onset_blocked = np.isfinite(recent) & ((recent - value) < threshold)
+        if DESAT_ONSET_GUARD:
+            onset_blocked = np.isfinite(recent) & ((recent - value) < threshold)
+        else:
+            onset_blocked = np.zeros_like(deep)
         onset_ok = deep & ~onset_blocked
         segment = np.cumsum(shallow)                             # a shallow sample starts a new segment
         first_ok = np.full(int(segment[-1]) + 1, positions.size, dtype=np.int64)
@@ -1969,14 +2042,14 @@ def detect_desaturations(
     #           in_desaturation = True
     #       active[index] = True
 
-    plain_baseline = _trailing_median(spo2_arr, lookback_samples, 1)
-    plain_recent = _trailing_median(spo2_arr, recent_samples, 1)
+    plain_baseline = _trailing_median(spo2_arr, lookback_samples, 1, DESAT_BASELINE_QUANTILE)
+    plain_recent = _trailing_median(spo2_arr, recent_samples, 1, DESAT_RECENT_QUANTILE)
     active_first = _desat_pass(plain_baseline, plain_recent)
 
     stable_values = spo2_arr.copy()
     stable_values[active_first] = np.nan
-    stable_baseline = _trailing_median(stable_values, lookback_samples, min_valid)
-    stable_recent = _trailing_median(stable_values, recent_samples, 1)
+    stable_baseline = _trailing_median(stable_values, lookback_samples, min_valid, DESAT_BASELINE_QUANTILE)
+    stable_recent = _trailing_median(stable_values, recent_samples, 1, DESAT_RECENT_QUANTILE)
     baseline_series = np.where(np.isfinite(stable_baseline), stable_baseline, plain_baseline)
     recent_series = np.where(np.isfinite(stable_recent), stable_recent, plain_recent)
     active = _desat_pass(baseline_series, recent_series)
@@ -2044,21 +2117,15 @@ def detect_apnea_events_from_dataframe(
         if "airflow" in signal_df.columns else None
     )
     airflow_enhancement_applied = False
-    if enhance_airflow_for_graph_and_detection is not None and "airflow" in signal_df.columns:
+    if (
+        (enhance_airflow_shared is not None or enhance_airflow_for_graph_and_detection is not None)
+        and "airflow" in signal_df.columns
+    ):
         frame_fs = estimate_sample_rate_hz(signal_df)
-        kernel_scale = max(1.0, float(frame_fs) / float(DEFAULT_SAMPLE_RATE_HZ))
-        enhanced_airflow = enhance_airflow_for_graph_and_detection(
-            signal_df["airflow"].to_numpy(dtype=float),
-            amplitude=1.15,
-            max_limit=None,
-            spike_threshold=20.0,
-            kernel_size=int(round(5 * kernel_scale)) | 1,
-            low_protect_margin=2.0,
-            keep_integer=True,
-            savgol_window=int(round(11 * kernel_scale)) | 1,
-        )
-        signal_df["airflow"] = enhanced_airflow
-        airflow_enhancement_applied = True
+        enhanced_airflow = _enhance_airflow(signal_df["airflow"].to_numpy(dtype=float), frame_fs)
+        if enhanced_airflow is not None:
+            signal_df["airflow"] = enhanced_airflow
+            airflow_enhancement_applied = True
 
     processed_df, preprocess_meta = preprocess_signals(signal_df)
 
@@ -2187,7 +2254,12 @@ def detect_apnea_events_from_dataframe(
     # The hourly baselines above are kept for reports only.
     # ------------------------------------------------------------------
     amplitude_all = _continuous_breath_amplitude(airflow, estimated_fs)
-    rolling_baseline_all = _rolling_aasm_baseline(amplitude_all, estimated_fs)
+    baseline_exclude_mask = _movement_burst_mask(
+        body_movement, estimated_fs, len(amplitude_all),
+    )
+    rolling_baseline_all = _rolling_aasm_baseline(
+        amplitude_all, estimated_fs, exclude_mask=baseline_exclude_mask,
+    )
     # Do not infer cannula-off periods from floating thorax noise when the
     # recording has no usable airflow channel overall. SpO2-only studies can
     # contain movement in the unused effort channel, which otherwise looks
@@ -2427,6 +2499,17 @@ def detect_apnea_events_from_dataframe(
                 # it out to the 30% hypopnea boundary, or the box swallows the
                 # normal-looking ramp breaths on either side.
                 local_start, local_end = core_start, core_end
+                # Flat stretch next to the >=90% core (1 s swing < 15% of baseline) belongs to the apnea;
+                # the 5 s amplitude window leaves part of it outside. A real breath stops the walk.
+                local_start, local_end = _extend_boundary_through_flat(
+                    local_start,
+                    local_end,
+                    analysis_airflow,
+                    float(analysis_window_baseline[core_start]),
+                    estimated_fs,
+                    analysis_time,
+                    breath_present_ratio=0.15,
+                )
             else:
                 # Hypopnea: the event runs as long as the >=30% drop holds.
                 local_start, local_end = _expand_segment_to_drop_extent(
@@ -2442,16 +2525,15 @@ def detect_apnea_events_from_dataframe(
                 )
                 if capped_duration >= MAX_EVENT_SEC:
                     local_start, local_end = core_start, core_end
-                # Tighten both edges: cover flat slivers the centered amplitude
-                # window smeared out of the event (up to ~2.5 s per side).
-                # local_start, local_end = _extend_boundary_through_flat(
-                #     local_start,
-                #     local_end,
-                #     analysis_airflow,
-                #     float(analysis_window_baseline[local_start]),
-                #     estimated_fs,
-                #     analysis_time,
-                # )
+                local_start, local_end = _extend_boundary_through_flat(
+                    local_start,
+                    local_end,
+                    analysis_airflow,
+                    float(analysis_window_baseline[local_start]),
+                    estimated_fs,
+                    analysis_time,
+                    breath_present_ratio=0.15,
+                )
 
             duration_sec = float(
                 analysis_time[local_end] - analysis_time[local_start] + sample_dt
@@ -2723,10 +2805,15 @@ def detect_apnea_events_from_dataframe(
                 continue
 
             demoted = False
+            # Sanity guard: an "apnea" whose OWN amplitude is still more than
+            # APNEA_MAX_NIGHT_REF_RATIO of this patient's typical breath is not a
+            # real >=90% reduction -- the baseline it was compared with was too
+            # high. (It used to also require `airflow_unreliable`, but those
+            # events are already queued for review and `continue`d above, so the
+            # guard could never run.)
             if (
                 detected_rule_label == "APNEA_CANDIDATE"
                 and night_amplitude_ratio > APNEA_MAX_NIGHT_REF_RATIO
-                and airflow_unreliable
             ):
                 if (
                     night_amplitude_ratio <= HYPOPNEA_MAX_NIGHT_REF_RATIO
@@ -2812,21 +2899,14 @@ def detect_apnea_events_from_dataframe(
                         abdomen_baseline_amp=abdomen_baseline_amp,
                         fs=estimated_fs,
                     )
-                if (
-                    typed == "CSA"
-                    and CSA_REQUIRE_EXTRA_CRITERIA
-                    and not (float(duration_sec) >= CSA_MIN_DURATION_SEC or float(spo2_drop) >= CSA_DESAT_MIN_PT)
-                ):
-                    typed = "UNDETERMINED"
                 if effort_baseline is None or not effort_classifiable or typed == "UNDETERMINED":
-                    # A belt that is too weak to read must not produce ANY type (it used to
-                    # let MSA through). The event stays an apnea; OSA is only the display
-                    # default and the event is marked so the report can say so.
-                    typed = "OSA"
+                    # The effort belt cannot tell the type: never guess OSA. The event only carries the
+                    # neutral label "APNEA" until the block below takes it out of the scored events.
+                    typed = "APNEA"
                     candidate_record["apnea_type_assumed"] = True
                     print(
-                        f"Apnea at {float(time_sec[start_index]):.0f}s typed as {typed} by ASSUMPTION "
-                        f"({UNTYPED_APNEA_LABEL}): effort belt could not decide it"
+                        f"Apnea at {float(time_sec[start_index]):.0f}s: type cannot be decided "
+                        "from effort -> not scored as OSA/CSA/MSA"
                     )
                 rule_label = typed
 
@@ -3180,6 +3260,23 @@ def detect_apnea_events_from_dataframe(
         ]
         review_candidates.extend(long_events_for_review)
 
+    # An apnea whose type could not be decided is never scored (and never shown as OSA).
+    #  - no usable effort belt in this recording -> nothing is shown for it
+    #  - belt works, only this event is unclear   -> it goes to the review list
+    # (Done at the very end so the apnea still claims its stretch and the ramp around it is not
+    # turned into extra hypopneas.)
+    _undecided = [event for event in merged_events if event.get("apnea_type_assumed")]
+    if _undecided:
+        _undecided_ids = {id(event) for event in _undecided}
+        merged_events = [event for event in merged_events if id(event) not in _undecided_ids]
+        if effort_classifiable:
+            for event in _undecided:
+                event["review_reason"] = (
+                    f"{float(event['airflow_drop_percent']):.0f}% airflow drop for {float(event['duration_sec']):.0f}s "
+                    "(apnea range), but the effort belt could not decide OSA / CSA / MSA -- not scored, confirm manually"
+                )
+            review_candidates.extend(_undecided)
+
     # Last scoring gate: secondary processing cannot bypass the active rules.
     # Every threshold referenced here is updated by Analysis Parameters, so
     # this validation automatically follows the user's selected settings.
@@ -3317,10 +3414,10 @@ def detect_apnea_events_from_dataframe(
         "rule_candidates_after_merge": int(len(merged_events)),
         "ai_candidates_processed": int(ai_candidates_processed),
         "baseline_airflow": float(baseline_airflow_reference),
-        "baseline_airflow_note": "Legacy scalar reference only; detection uses hourly_peak_baselines per window.",
+        "baseline_airflow_note": "Legacy scalar reference only; detection uses the rolling 120 s pre-event amplitude baseline (see each event's baseline_airflow).",
         "baseline_occurrence": int(baseline_occurrence),
         "stable_peak_baseline": float(baseline_airflow_reference),
-        "stable_peak_baseline_note": "Legacy scalar reference only; detection uses hourly_peak_baselines per window.",
+        "stable_peak_baseline_note": "Legacy scalar reference only; detection uses the rolling 120 s pre-event amplitude baseline (see each event's baseline_airflow).",
         "stable_peak_occurrence": int(baseline_occurrence),
         "stable_peak_occurrence_duration_sec": float(baseline_occurrence_duration_sec),
         "stable_peak_first_time_sec": float(baseline_peak_first_time) if baseline_peak_first_time is not None else None,
@@ -3389,6 +3486,10 @@ def detect_apnea_events_from_dataframe(
         "airflow_median_amplitude_counts": raw_airflow_median_amplitude,
         "thorax_not_connected": bool(thorax_not_connected),
         "thorax_swing_counts": thorax_raw_swing,
+        "baseline_trace": {
+            "time_sec": time_sec[:: max(1, int(round(2.0 * estimated_fs)))].tolist(),
+            "baseline_amplitude": rolling_baseline_all[:: max(1, int(round(2.0 * estimated_fs)))].tolist(),
+        },
     }
 
 
@@ -3442,9 +3543,10 @@ def main() -> None:
     print("=" * 80)
     print("AIRFLOW BASELINE")
     print("=" * 80)
-    print("Detection uses hourly/remainder peak baselines listed in the report.")
-    print(f"Apnea threshold {AASM_APNEA_DROP_PERCENT:.0f}% drop    : airflow <= {result['apnea_threshold']:.2f}")
-    print(f"Hypopnea threshold {AASM_HYPOPNEA_DROP_PERCENT:.0f}% drop : airflow <= {result['hypopnea_threshold']:.2f}")
+    print("Detection uses a rolling 120 s pre-event AMPLITUDE baseline (per event, see baseline_airflow).")
+    print(f"Apnea rule     : event amplitude <= {100 - AASM_APNEA_DROP_PERCENT:.0f}% of that baseline (>= {AASM_APNEA_DROP_PERCENT:.0f}% drop)")
+    print(f"Hypopnea rule  : event amplitude <= {100 - AASM_HYPOPNEA_DROP_PERCENT:.0f}% of that baseline (>= {AASM_HYPOPNEA_DROP_PERCENT:.0f}% drop) + SpO2 desat")
+    print(f"(legacy hourly raw-peak reference, NOT used for detection: apnea {result['apnea_threshold']:.2f}, hypopnea {result['hypopnea_threshold']:.2f})")
     print("=" * 80)
     print(f"Total candidate events found: {len(result['events'])}")
     print("=" * 80)

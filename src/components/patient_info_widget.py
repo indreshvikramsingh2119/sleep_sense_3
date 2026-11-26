@@ -442,6 +442,15 @@ class PatientInfoWidget(QWidget):
             time_data, signals, jumped = self.monitor_chart.load_psg_data_and_detect(selected_file)
             if len(time_data) == 0 or not signals:
                 if getattr(self.monitor_chart, "last_load_rejected_for_short_duration", False):
+                    QMessageBox.warning(
+                        self,
+                        "Recording Too Short",
+                        getattr(
+                            self.monitor_chart,
+                            "last_load_rejection_message",
+                            "Uploaded data is less than 1 hour. Please select at least 1 hour of recording.",
+                        ),
+                    )
                     return
                 QMessageBox.warning(
                     self,

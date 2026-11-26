@@ -74,6 +74,26 @@ def enhance_airflow_for_graph_and_detection(
     return enhanced.astype(float)
 
 
+# Chart (125 Hz) aur detector (12.5 Hz) dono yahi settings use karte hain; kernel SECONDS mein hai.
+AIRFLOW_ENHANCE_MEDIAN_SEC = 0.88    # 12.5 Hz par 11 samples, 125 Hz par 111
+AIRFLOW_ENHANCE_SAVGOL_SEC = 0.88
+AIRFLOW_ENHANCE_PARAMS = dict(
+    amplitude=1.10, max_limit=None, spike_threshold=15.0,
+    low_protect_margin=2.0, keep_integer=False, savgol_order=3,
+)
+
+
+def enhance_airflow_shared(signal, rate_hz):
+    """Airflow enhance settings sirf yahin chune jaate hain (chart aur detector dono yahi call karte hain)."""
+    rate = max(float(rate_hz), 1.0)
+    return enhance_airflow_for_graph_and_detection(
+        signal,
+        kernel_size=int(round(AIRFLOW_ENHANCE_MEDIAN_SEC * rate)) | 1,
+        savgol_window=int(round(AIRFLOW_ENHANCE_SAVGOL_SEC * rate)) | 1,
+        **AIRFLOW_ENHANCE_PARAMS,
+    )
+
+
 # 1.0 restores the vibration at its recorded amplitude.
 AIRFLOW_SNORE_TEXTURE_GAIN = 0.3
 

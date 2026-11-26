@@ -40,8 +40,8 @@ def set_windows_app_id():
 set_windows_app_id()
 
 from PyQt5.QtWidgets import QApplication, QSplashScreen, QMessageBox, QPushButton, QProxyStyle, QStyle
-from PyQt5.QtGui import QFont, QPixmap, QColor, QPainter, QPen, QIcon, QLinearGradient, QPainterPath, QFontMetrics
-from PyQt5.QtCore import Qt, QTimer, QRectF
+from PyQt5.QtGui import QFont, QPixmap, QColor, QPainter, QPen, QIcon, QLinearGradient, QPainterPath, QFontMetrics  
+from PyQt5.QtCore import Qt, QCoreApplication, QTimer, QRectF
 from PyQt5.QtNetwork import QLocalServer, QLocalSocket
 from src.utils.app_paths import get_resource_path
 from src.utils.app_version import APP_VERSION as APP_VERSION_STRING
@@ -62,7 +62,7 @@ class _ButtonFocusStyle(QProxyStyle):
 
 
 def get_asset_path(relative_path):
-    """Returns correct path for assets whether running as exe or in dev mode."""
+    """Returns correct path for assets whether running as exe or in dev mode.""" 
     return get_resource_path(*relative_path.replace("\\", "/").split("/"))
 
 class AnimatedSplash(QSplashScreen):
@@ -97,7 +97,7 @@ class AnimatedSplash(QSplashScreen):
         self._progress = 0.0      # 0..1, eased toward the target
         self._target = 0.0
         self.setFixedSize(self.WIDTH, self.HEIGHT)
-
+ 
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
         self._timer.start(20)
@@ -155,7 +155,7 @@ class AnimatedSplash(QSplashScreen):
 
         self._draw_wave(painter, top_h - 44, 20, QColor(255, 255, 255, 50), 2.4, self._phase)
         self._draw_wave(painter, top_h - 44, 20, self.WAVE, 1.8, self._phase + 0.8)
-
+ 
         # brand: real logo on a white chip if available, else text
         if self._logo is not None:
             chip_w, chip_h = self._logo.width() + 24, self._logo.height() + 14
@@ -198,7 +198,7 @@ class AnimatedSplash(QSplashScreen):
 
         # ---- progress bar ----
         bar_w, bar_h = 360, 7
-        bar_x, bar_y = (w - bar_w) / 2, top_h + 126
+        bar_x, bar_y = (w - bar_w) / 2, top_h + 126 
         painter.setPen(Qt.NoPen)
         painter.setBrush(self.LINE)
         painter.drawRoundedRect(QRectF(bar_x, bar_y, bar_w, bar_h), 3, 3)
@@ -324,6 +324,10 @@ def run_in_background(app, splash, message, fn):
 
 
 def main():
+    # Enable Qt's native high-DPI rendering before creating QApplication so
+    # Windows does not bitmap-scale a low-resolution Qt surface.
+    QCoreApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
+    QCoreApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
     QApplication.setAttribute(Qt.AA_ShareOpenGLContexts)
 
     # Claim the process slot before importing the large chart stack or showing
@@ -436,7 +440,7 @@ def main():
     if os.path.exists(app_icon_path):
         app.setWindowIcon(QIcon(app_icon_path))
       
-    app.setFont(QFont("Segoe UI", 10))
+    app.setFont(QFont("Segoe UI" if sys.platform.startswith("win") else "Helvetica Neue", 10))
 
     # --- Show animated splash ---
     splash = AnimatedSplash()

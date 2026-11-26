@@ -36,6 +36,7 @@ from .custom_viewbox import CustomViewBox
 from .amplitude_axis_properties_dialog import AmplitudeAxisPropertiesDialog
 from .airflow_display_processing import (
     enhance_airflow_for_graph_and_detection,
+    enhance_airflow_shared,
     add_snore_texture_to_airflow_display,
     orient_airflow_for_display,
 )
@@ -208,6 +209,8 @@ SNORING_AXIS_GAIN = 1.0
 # The drawn airflow uses an AASM-style 0.1-15 Hz band-pass from the raw signal.
 # Detection continues to use the enhanced copy below.
 AIRFLOW_AASM_FILTER_ENABLED = True
+# Airflow chart par detector ka baseline dikhao: green = normal saans ka size, red = 90% line.
+AIRFLOW_BASELINE_OVERLAY_ENABLED = True
 AIRFLOW_AASM_LOW_HZ = 0.1
 AIRFLOW_AASM_HIGH_HZ = 15.0
 
@@ -221,6 +224,14 @@ AIRFLOW_DEBUG_FLAT_TOPS = False
 AIRFLOW_DEBUG_REPORT_ON_UPLOAD = os.environ.get(
     "PSG_AIRFLOW_DEBUG_REPORT", "0"
 ) not in ("0", "", "false", "False")
+
+# --- UI font ---------------------------------------------------------------
+# "Segoe UI" only exists on Windows. Asking for it on macOS/Linux made Qt print
+# 'qt.qpa.fonts: ... missing font family "Segoe UI"' on every start (and spend time looking for it).
+UI_FONT_FAMILY = "Segoe UI" if sys.platform.startswith("win") else (
+    "Helvetica Neue" if sys.platform == "darwin" else "Arial"
+)
+UI_FONT_CSS = "'%s'" % UI_FONT_FAMILY
 
 # --- SpO2 value labels -----------------------------------------------------
 # Which selected time windows (in seconds, exactly as the dropdown sets them)
@@ -1018,12 +1029,12 @@ class SpeedSelector(QWidget):
         QPushButton {
             background-color: #ffffff;
             color: #475569;
-            border: 1px solid #cbd5e1;
-            border-radius: 6px;
+            border: 1px solid #64748b;
+            border-radius: 4px;
             padding: 0px;
             font-family: 'Segoe UI', Arial, sans-serif;
-            font-size: 10px;
-            font-weight: 600;
+            font-size: 11px;
+            font-weight: 700;
         }
         QPushButton:hover { background-color: #eff6ff; color: #1d4ed8; }
         QPushButton:checked {
@@ -1032,14 +1043,14 @@ class SpeedSelector(QWidget):
             border-color: #2563eb;
         }
         QPushButton#speedSegFirst {
-            border-top-left-radius: 8px;
-            border-bottom-left-radius: 8px;
+            border-top-left-radius: 5px;
+            border-bottom-left-radius: 5px;
         }
         QPushButton#speedSegLast {
-            border-top-right-radius: 8px;
-            border-bottom-right-radius: 8px;
+            border-top-right-radius: 5px;
+            border-bottom-right-radius: 5px;
         }
-    """
+    """.replace("'Segoe UI'", UI_FONT_CSS)
 
     def __init__(self, values=(1, 2, 3, 4), parent=None):
         super().__init__(parent)
@@ -1135,7 +1146,7 @@ class PlayPauseButton(QPushButton):
 
     def setText(self, text):
         label = str(text)
-        if "Pause" in label:
+        if "Paus1e" in label:
             self._state = "pause"
             super().setText("Pause")
             self.setIcon(self._symbol("pause"))
@@ -1605,7 +1616,7 @@ class SleepMonitorChart(QWidget):
             duration = segment["duration_sec"]
             label = pg.TextItem(f"Sensor off | {duration:g} sec", color="#b91c1c",
                                 fill=pg.mkBrush(255, 241, 242, 240), anchor=(0.5, 0))
-            label.setFont(QFont("Segoe UI", 8))
+            label.setFont(QFont(UI_FONT_FAMILY, 8))
             label.setZValue(20)
             label.setAcceptedMouseButtons(Qt.NoButton)
             label._playback_abs_x = (
@@ -1625,12 +1636,52 @@ class SleepMonitorChart(QWidget):
             )
             plot_widget._exclusion_range_connected = True
         self._position_exclusion_labels(plot_widget)
+        self.position_exclusion_labels(plot_widget)
+        
 
     @staticmethod
     def _position_exclusion_labels(plot_widget):
         low, high = plot_widget.getViewBox().viewRange()[1]
         for label, midpoint in getattr(plot_widget, "exclusion_labels", []):
             label.setPos(midpoint, high - (high - low) * 0.015)
+
+    def _render_airflow_baseline_overlay(self, plot_widget, y):
+        """Detector ne saans ko kis se compare kiya, wo dikhao (green=baseline, red=90% line).
+        Detector apni enhanced series napta hai, chart alag filter wali, isliye size lagbhag (~3%) hai."""
+        for item in getattr(plot_widget, "baseline_overlay_items", []):
+            try:
+                plot_widget.removeItem(item)
+            except Exception:
+                pass
+        plot_widget.baseline_overlay_items = []
+        if not AIRFLOW_BASELINE_OVERLAY_ENABLED:
+            return
+        trace = (getattr(self, "auto_rule_ai_result", None) or {}).get("baseline_trace") or {}
+        times = np.asarray(trace.get("time_sec", []), dtype=float)
+        baseline = np.asarray(trace.get("baseline_amplitude", []), dtype=float)
+        shown = np.asarray(y, dtype=float)
+        shown = shown[np.isfinite(shown)]
+        if times.size < 2 or times.size != baseline.size or shown.size == 0:
+            return
+        offset = 0.0 if self.is_all_psg_mode() else float(self.current_time_offset)
+        width = float(self.get_effective_time_window_seconds())
+        inside = (times >= offset) & (times <= offset + width) & np.isfinite(baseline)
+        if not np.any(inside):
+            return
+        xs = times[inside] - offset
+        base = baseline[inside]
+        centre = float(np.median(shown))
+        styles = (
+            (0.50, pg.mkPen(34, 197, 94, 190, width=1, style=Qt.DashLine)),
+            (0.05, pg.mkPen(239, 68, 68, 220, width=1, style=Qt.DashLine)),
+        )
+        for half_fraction, pen in styles:
+            for sign in (1.0, -1.0):
+                curve = pg.PlotCurveItem(xs, centre + sign * half_fraction * base, pen=pen)
+                curve.setZValue(-5)
+                curve.setAcceptedMouseButtons(Qt.NoButton)
+                plot_widget.addItem(curve, ignoreBounds=True)
+                plot_widget.baseline_overlay_items.append(curve)
 
     def _render_sensor_off_segments(self, plot_widget):
         """Grey out airflow stretches classified as sensor-off."""
@@ -1694,13 +1745,13 @@ class SleepMonitorChart(QWidget):
     def _configure_body_position_axis(self, plot_widget):
         """Apply categorical ticks so body position is readable on the dashboard."""
         left_axis = plot_widget.getAxis("left")
-        position_font = QFont("Arial")
+        position_font = QFont("Arial")  
         position_font.setPointSize(9)
         position_font.setBold(True)
         left_axis.setTickFont(position_font)
         left_axis.setTextPen("#000000")
         left_axis.setPen("#000000")
-        left_axis.setWidth(32)
+        left_axis.setWidth(28)
         try:
             left_axis.setTicks([BODY_POSITION_TICKS])
         except Exception:
@@ -3952,6 +4003,7 @@ class SleepMonitorChart(QWidget):
                     if chart_name.strip() == "Airflow":
                         self.mark_dashboard_fl(plot_widget, x, y)
                         self._render_sensor_off_segments(plot_widget)
+                        self._render_airflow_baseline_overlay(plot_widget, y)
                     self._render_recording_exclusions(plot_widget)
                     _chart_ms[chart_name.strip()] = (
                         time.perf_counter() - _chart_t0
@@ -4216,7 +4268,7 @@ class SleepMonitorChart(QWidget):
                 font-weight: 700;
                 font-size: 10px;
             }
-        """)
+        """.replace("'Segoe UI'", UI_FONT_CSS))
         controls_layout.addWidget(self.time_position_label)
         controls_layout.addSpacing(10)
 
@@ -4233,14 +4285,14 @@ class SleepMonitorChart(QWidget):
                 border-radius: 8px;
                 padding: 2px 10px;
                 font-family: 'Segoe UI', Arial, sans-serif;
-                font-size: 10px;
-                font-weight: 600;
+                font-size: 11px;
+                font-weight: 700;
                 min-width: 84px;
             }
             QPushButton#playbackPlayButton:hover { background-color: #1d4ed8; }
             QPushButton#playbackPlayButton:pressed { background-color: #1e40af; }
             QPushButton#playbackPlayButton:disabled { background-color: #cbd5e1; color: #64748b; }
-        """)
+        """.replace("'Segoe UI'", UI_FONT_CSS))
         
         # Add all controls to container
         controls_layout.addWidget(self.play_pause_btn)
@@ -4482,22 +4534,8 @@ class SleepMonitorChart(QWidget):
 
             if signal_name == "airflow":
                 raw_airflow = np.asarray(prepared_signal, dtype=float)
-                # Filter kernels are in SAMPLES; scale them with the channel
-                # rate so a "~1 s" median stays ~1 s at 125 Hz as it was at 10 Hz.
-                kernel_scale = max(1.0, rate / EXTERNAL_ARRAY_SAMPLE_RATE_HZ)
-                kernel_size = int(round(11 * kernel_scale)) | 1
-                savgol_window = int(round(11 * kernel_scale)) | 1
-                enhanced_airflow = enhance_airflow_for_graph_and_detection(
-                    raw_airflow,
-                    amplitude=1.10,
-                    max_limit=None,
-                    spike_threshold=15.0,
-                    kernel_size=kernel_size,
-                    low_protect_margin=2.0,
-                    keep_integer=False,
-                    savgol_window=savgol_window,
-                    savgol_order=3,
-                )
+                # Same function and parameters as the detector (airflow_display_processing.py).
+                enhanced_airflow = enhance_airflow_shared(raw_airflow, rate)
                 signals["airflow_raw"] = raw_airflow
                 signals["airflow_enhanced"] = enhanced_airflow
                 signals["airflow_display"] = self._airflow_display_series(
@@ -5759,6 +5797,9 @@ class SleepMonitorChart(QWidget):
             else:
                 return y_values
             full = np.asarray(full, dtype=float).reshape(-1)
+            if name == "SpO2":
+                # 0 = probe has no signal. Do not let it pull the axis floor down to 0.
+                full = np.where(full > 0.0, full, np.nan)
             return full if np.isfinite(full).any() else y_values
         except Exception:
             return y_values
@@ -5929,6 +5970,11 @@ class SleepMonitorChart(QWidget):
         step = 20.0
         drawn = np.asarray(y_values, dtype=float).reshape(-1)
         drawn = drawn[np.isfinite(drawn)]
+        # 0 = probe has no signal. Do not let it pull the axis floor down to 0
+        # (keep zeros only when the whole window is zero).
+        _positive = drawn[drawn > 0.0]
+        if _positive.size:
+            drawn = _positive
         if PULSE_FIXED_AXIS is not None:
             low, top = float(PULSE_FIXED_AXIS[0]), float(PULSE_FIXED_AXIS[1])
             if drawn.size:
@@ -6275,7 +6321,7 @@ class SleepMonitorChart(QWidget):
         if not majors:
             return
         try:
-            axis.setTicks([[(v, f"{v:g}") for v in majors], [(v, "") for v in minors]])
+            axis.setTicks([[(v, f"{(0.0 if abs(v) < 1e-9 else v):g}") for v in majors], [(v, "") for v in minors]])
             plot_widget._core_ticks_active = True
         except Exception:
             pass
@@ -7073,8 +7119,8 @@ class SleepMonitorChart(QWidget):
             # Too short: nothing is loaded or detected; whatever was open stays open.
             self.last_load_rejected_for_short_duration = True
             self.last_load_rejection_message = (
-                f"Recording is too short: {raw_duration_sec / 60.0:.1f} minutes. "
-                f"At least {MIN_RECORDING_SECONDS / 60.0:g} minutes of recording are required."
+                "Uploaded data is less than 1 hour. "
+                "Please select at least 1 hour of recording."
             )
             return np.array([]), {}, True
 
@@ -9514,7 +9560,9 @@ class SleepMonitorChart(QWidget):
         # Reduce font size of axis tick labels
         from PyQt5.QtGui import QFont
         small_font = QFont()
-        small_font.setPointSize(7)  # Compact tick labels with slightly better readability
+        small_font.setPointSize(8)
+        small_font.setHintingPreference(QFont.PreferFullHinting)
+        small_font.setStyleStrategy(QFont.PreferAntialias)
         bottom_axis.setTickFont(small_font)  # X-axis numbers
         left_axis.setTickFont(small_font)    # Y-axis numbers
         
@@ -11524,6 +11572,22 @@ class SleepMonitorChart(QWidget):
             'source': 'manual',
         }
 
+        # Changing an existing freely-drawn label is a transaction: the old
+        # selection must remain present while the label menu is open.  Remove
+        # it only after the user has actually chosen a replacement label.
+        # (Auto-detected events take the override path above and are not
+        # removed from the event list.)
+        if pending_selection and pending_source != "auto_rule_ai":
+            old_selection_id = self._get_selection_id(pending_selection)
+            self.selection_labels[chart_name] = [
+                selection for selection in self.selection_labels[chart_name]
+                if self._get_selection_id(selection) != old_selection_id
+            ]
+            self.dynamic_selections[chart_name] = [
+                selection for selection in self.dynamic_selections[chart_name]
+                if self._get_selection_id(selection) != old_selection_id
+            ]
+
         self.selection_labels[chart_name].append(selection_data)
         self.dynamic_selections[chart_name].append(dynamic_selection_data)
 
@@ -11881,7 +11945,6 @@ class SleepMonitorChart(QWidget):
         if chart_name in self.selection_labels and 0 <= label_index < len(self.selection_labels[chart_name]):
             old_selection = self.selection_labels[chart_name][label_index]
             selection_source = old_selection.get("source", "manual")
-            self.remove_label(chart_name, label_index)
             
             # Keep the original absolute time range and let the label menu reuse it.
             from PyQt5.QtCore import QPointF
@@ -12212,6 +12275,10 @@ class SleepMonitorChart(QWidget):
                         duration_str = self.format_duration(duration)
 
                         display_label = str(selection_data['label'])
+                        # An apnea with no usable effort belt has no defensible
+                        # OSA/CSA/MSA type; show it as a generic event on the chart.
+                        if display_label.strip().upper() == "APNEA":
+                            display_label = "EVENT"
                         if selection_data.get("is_manually_edited"):
                             display_label = f"{display_label} *"
                         if display_label.strip().upper() == "SENSOR_OFF":
