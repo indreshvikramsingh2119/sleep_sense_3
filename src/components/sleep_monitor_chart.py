@@ -249,6 +249,10 @@ SPO2_LABEL_MAX_RAW_POINTS = 400
 # during playback, instead of sitting at a fixed screen slot and changing value.
 SPO2_LABEL_TARGET_COUNT = 24
 SPO2_LABEL_BUCKET_STEPS_SEC = (1, 2, 5, 10, 15, 20, 30, 60)
+# Sirf SpO2 ke liye: 60 s window me 1 s bucket = har 1 Hz reading ka apna label (koi reading
+# average me nahi chhupti, 99 ka 1 s ka blip bhi dikhta hai). 120 s me 2 s, 300 s me 5 s.
+# Pulse labels par asar nahi (wo SPO2_LABEL_TARGET_COUNT hi use karte hain).
+SPO2_LABEL_TARGET_COUNT_SPO2 = 60
 # Optional: a bucket mean can hide a short desaturation. Set this above 0 to
 # also label the bucket's lowest sample when it is that many % below the mean.
 # Kept at 0 by default - the extra number sits off the plateau and reads as if
@@ -8300,6 +8304,10 @@ class SleepMonitorChart(QWidget):
             if previous_value >= threshold:
                 candidate = float(times[onset])
                 return candidate if candidate < detected_start else detected_start
+            if previous_value < values[onset]:
+                # SpO2 isse pehle kam tha -> yeh sample girawat ki choti (top) hai
+                candidate = float(times[onset])
+                return candidate if candidate < detected_start else detected_start
             onset = previous
 
         # Do not extend to an arbitrary lookback boundary when the actual
@@ -10367,7 +10375,7 @@ class SleepMonitorChart(QWidget):
             return "avg"
         return "none"
 
-    def _spo2_label_bucket_seconds(self):
+    def _spo2_label_bucket_seconds(self, target_count=None):
         """Length of one averaging bucket, in seconds of the recording.
 
         Derived from the selected window and then snapped to a round value so
@@ -10378,7 +10386,8 @@ class SleepMonitorChart(QWidget):
             window = float(self.current_time_window)
         except Exception:
             window = 120.0
-        target = max(1e-6, window / float(max(1, int(SPO2_LABEL_TARGET_COUNT))))
+        count = SPO2_LABEL_TARGET_COUNT if target_count is None else target_count
+        target = max(1e-6, window / float(max(1, int(count))))
         return float(min(SPO2_LABEL_BUCKET_STEPS_SEC, key=lambda step: abs(step - target)))
 
     def _spo2_label_time_offset(self):
@@ -10493,7 +10502,7 @@ class SleepMonitorChart(QWidget):
         return kept
 
     def _spo2_label_points(self, x_displayed, y_displayed, y_values, time_window, stat=None,
-                           step_tolerance=None):
+                           step_tolerance=None, target_count=None):
         """Return [(x_pos, y_pos, text), ...] for the SpO2 value labels.
 
         Every label sits ON the trace and moves with it - nothing is ever drawn
@@ -10541,7 +10550,7 @@ class SleepMonitorChart(QWidget):
         # exactly like the annotations in a clinical PSG viewer. Slot-based
         # buckets did the opposite - the numbers stood still and their values
         # changed under you.
-        bucket_seconds = self._spo2_label_bucket_seconds()
+        bucket_seconds = self._spo2_label_bucket_seconds(target_count)
         offset = self._spo2_label_time_offset()
         absolute_times = x_displayed + offset
 
@@ -10684,6 +10693,7 @@ class SleepMonitorChart(QWidget):
         label_points = self._spo2_label_points(
             x_displayed, y_displayed, y_data, time_window, stat=stat,
             step_tolerance=step_tolerance,
+            target_count=SPO2_LABEL_TARGET_COUNT_SPO2 if labels_attr == "value_labels" else None,
         )
 
         if not label_points:
@@ -12162,6 +12172,77 @@ class SleepMonitorChart(QWidget):
                 )
             )
         return True
+
+    def _desat_caption_for_width(self, overlay, display_label, start_str, duration_str,
+                                 spo2_info, box_px, box_h=None):
+        """DE-SATURATION box ka caption box ki jagah ke hisab se (sirf drawing).
+
+        Jagah ho to ek line (purana). Nahi to wahi jaankari chhote font me COLUMN me
+        (alag-alag line): naam / time | duration / SpO2 badlav. Bahut patla box ho to
+        sirf "97 → 94" aur "▼ 3.0" ki 2 line, aur usse bhi patla ho to sirf "▼ 3.0".
+        Poora text samaye to None lautata hai (caller purana caption rehne deta hai).
+        Hover tooltip me poora text hamesha rehta hai.
+        """
+        import re
+        from PyQt5.QtGui import QFont, QFontMetrics
+
+        info = str(spo2_info).replace("↓", "▼")
+        change = info.split("(")[0].strip()            # "97 → 94"
+        match = re.search(r"\(\s*([↓↑▼▲])\s*([0-9.]+)\s*\)", str(spo2_info))
+        drop = ""
+        if match:
+            drop = ("▼" if match.group(1) in ("↓", "▼") else "▲") + " " + match.group(2)   # "▼ 3.0"
+        time_line = f"{start_str}  |  {duration_str}"
+        layouts = [
+            (9, [f"{display_label}  |  {start_str}  |  {duration_str}  |  {info}"]),
+            (8, [display_label, time_line, info]),
+        ]
+        if drop:
+            layouts.append((8, [change, drop]))
+            layouts.append((9, [drop]))
+        else:
+            layouts.append((8, [info]))
+
+        base_font = QFont(overlay.font())
+
+        def line_px(text, size):
+            font = QFont(base_font)
+            font.setPixelSize(size)
+            font.setBold(True)
+            metrics = QFontMetrics(font)
+            try:
+                width = metrics.horizontalAdvance(text)
+            except AttributeError:
+                width = metrics.width(text)
+            # 6 px padding + 4 px safety, aur bade ▼ marker ke liye 4 px
+            return width + 10 + (4 if "▼" in text else 0)
+
+        def fits(size, lines):
+            if max(line_px(text, size) for text in lines) > float(box_px):
+                return False
+            if box_h is not None and len(lines) * (size + 3) + 6 > 0.6 * float(box_h):
+                return False
+            return True
+
+        chosen = None
+        for index, (size, lines) in enumerate(layouts):
+            if fits(size, lines):
+                chosen = (index, size, lines)
+                break
+        if chosen is None:
+            chosen = (len(layouts) - 1,) + layouts[-1]
+        index, size, lines = chosen
+        if index == 0:
+            return None
+
+        marker = (
+            f'<span style="color: #991b1b; font-size: {size + 3}px; font-weight: 900;">▼</span>'
+        )
+        body = "<br>".join(html_escape(text).replace("▼", marker) for text in lines)
+        return (
+            '<p align="center" style="margin-top: 0px; margin-bottom: 0px; white-space: nowrap;">'
+            f'<span style="font-size: {size}px; font-weight: 900;">{body}</span></p>'
+        )
     
     def render_dynamic_selections(self):
         """Render selection overlays based on current time window and offset.
@@ -12347,6 +12428,18 @@ class SleepMonitorChart(QWidget):
 
                             start_widget = plot_widget.mapFromScene(start_scene)
                             end_widget = plot_widget.mapFromScene(end_scene)
+
+                            # Box patla ho to poora text kat jaata hai: chhota caption dikhao.
+                            if selection_data.get('spo2_info'):
+                                _pl, _pt, _pr, _pb = self._plot_area_rect(plot_widget)
+                                _compact = self._desat_caption_for_width(
+                                    overlay, display_label, start_str, duration_str,
+                                    selection_data['spo2_info'],
+                                    max(30.0, abs(end_widget.x() - start_widget.x())),
+                                    _pb - _pt,
+                                )
+                                if _compact is not None:
+                                    overlay.setText(_compact)
 
                             overlay.selection_id = self._get_selection_id(selection_data)
                             overlay._playback_span = (float(box_start_time_abs), float(end_time_abs))

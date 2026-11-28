@@ -166,6 +166,24 @@ DESAT_RECENT_QUANTILE = 0.50
 # True  = onset guard ON : fall recent 20 s level se bhi >= drop hona chahiye (drift / +-2 jitter filter).
 # False = onset guard OFF: sirf AASM-style "pre-event baseline" (60 s p90) rule.
 DESAT_ONSET_GUARD = False
+# Desaturation box starts this many seconds before the fall begins, so the top value is inside the box.
+DESAT_TOP_LEADIN_SEC = 2.5
+# A probe dropout shorter than this does not cut a fall in two.
+DESAT_DROPOUT_BRIDGE_SEC = 10.0
+# Fall ke top ki minimum tikne ki awadhi (sec).
+#   0.0 = data me jo bhi reading hai (1 sec ka 99 bhi) top maani jaati hai: box 99 -> 95.
+#   1.5 = 1 sec ka akela blip (98 ke beech ek 99) top nahi; fall agle asli level se shuru hota hai.
+DESAT_TOP_MIN_SEC = 0.0
+# SpO2 1 Hz par aati hai, par detector 12.5 Hz grid par chalta hai, isliye 3 readings = 36 se 39 samples
+# (2.88 - 3.12 s) naapi jaati hain. Itni si tolerance na ho to 3 sec ki girawat kabhi pass, kabhi fail hoti hai.
+DESAT_MIN_SEC_TOLERANCE = 0.25
+# True : desat tab bhi mark hota hai jab baseline se >= 3 neeche wala hissa chhota (2 readings) ho, par poori girawat
+#        (top ke aakhri sample se nadir ke end tak) kam se kam min duration ki ho (98>97>96>95 jaisi seedhi girawat).
+# False: sirf purana rule - baseline se >= 3 neeche wala hissa hi min duration tike.
+DESAT_COUNT_WHOLE_FALL = True
+# Desat ki minimum awadhi (sec). 0.0 = >=3 point ki girawat 1 sec (1 reading) ke liye bhi mark hogi.
+# 3.0 = purana rule (kam se kam 3 readings).
+DESAT_MIN_SEC = 0.0
 
 # ---------------------------------------------------------------------------
 # Adjustable analysis parameters (Settings -> Analysis parameters bridge)
@@ -1946,7 +1964,7 @@ def detect_desaturations(
     spo2: np.ndarray,
     lookback_sec: float | None = None,
     drop_percent: float | None = None,
-    min_event_sec: float = 3.0,
+    min_event_sec: float | None = None,
 ) -> list[dict[str, Any]]:
     """Detect AASM-style desaturation events from SpO2.
 
@@ -1960,6 +1978,8 @@ def detect_desaturations(
         drop_percent = DESAT_DROP_PERCENT
     if lookback_sec is None:
         lookback_sec = DESAT_BASELINE_LOOKBACK_SEC
+    if min_event_sec is None:
+        min_event_sec = DESAT_MIN_SEC
 
     time_arr = np.asarray(time_sec, dtype=float).reshape(-1)
     spo2_arr = np.asarray(spo2, dtype=float).reshape(-1)
@@ -2054,40 +2074,87 @@ def detect_desaturations(
     recent_series = np.where(np.isfinite(stable_recent), stable_recent, plain_recent)
     active = _desat_pass(baseline_series, recent_series)
 
-    events: list[dict[str, Any]] = []
-    for start_index, end_index, duration_sec in _segment_mask(active, time_arr, min_event_sec):
-        baseline_spo2 = float(baseline_series[start_index])
-        segment = spo2_arr[start_index : end_index + 1]
-        finite_segment = segment[np.isfinite(segment)]
-        if finite_segment.size:
-            nadir_local_index = int(np.nanargmin(finite_segment))
-            nadir_spo2 = float(finite_segment[nadir_local_index])
-            finite_positions = np.flatnonzero(np.isfinite(segment))
-            nadir_abs_index = int(start_index + finite_positions[nadir_local_index])
-            nadir_sec = float(time_arr[nadir_abs_index])
-        else:
-            nadir_spo2 = float("nan")
-            nadir_sec = float(time_arr[start_index])
-        measured_drop = (
-            float(baseline_spo2 - nadir_spo2)
-            if np.isfinite(baseline_spo2) and np.isfinite(nadir_spo2)
-            else float(drop_percent)
-        )
-        events.append(
-            {
-                "start_index": int(start_index),
-                "end_index": int(end_index),
-                "start_sec": float(time_arr[start_index]),
-                "end_sec": float(time_arr[end_index]),
-                "duration_sec": float(duration_sec),
-                "baseline_spo2": baseline_spo2,
-                "nadir_sec": nadir_sec,
-                "nadir_spo2": nadir_spo2,
-                "drop_percent": measured_drop,
-                "threshold_percent": float(drop_percent),
-            }
-        )
+    # ------------------------------------------------------------------------------------------
+    # Turn every candidate into ONE continuous FALL: it starts at the top SpO2 fell from, follows
+    # the SpO2 down, and ends the moment SpO2 rises again. It is kept only if that visible fall
+    # (top - lowest point) is itself >= drop_percent, so 97 -> 96 inside a box is never a
+    # desaturation, and 99 -> 96 -> 97 -> 95 is marked only up to 96 (97 -> 95 is just 2).
+    # ------------------------------------------------------------------------------------------
+    valid_index = np.flatnonzero(np.isfinite(spo2_arr))
+    if valid_index.size < 2:
+        return []
+    values = spo2_arr[valid_index]
+    begins_plateau = np.ones(valid_index.size, dtype=bool)
+    begins_plateau[1:] = (np.diff(valid_index) != 1) | (values[1:] != values[:-1])
+    first_pos = np.flatnonzero(begins_plateau)
+    plateau_first = valid_index[first_pos]
+    plateau_last = valid_index[np.r_[first_pos[1:] - 1, valid_index.size - 1]]
+    plateau_value = values[first_pos]
+    plateau_count = plateau_value.size
+    # A fall continues to the next plateau if it is strictly lower and follows directly, or after a
+    # short probe dropout (<= DESAT_DROPOUT_BRIDGE_SEC).
+    gap_sec = time_arr[plateau_first[1:]] - time_arr[plateau_last[:-1]]
+    steps_down = (gap_sec <= DESAT_DROPOUT_BRIDGE_SEC + sample_dt) & (plateau_value[1:] < plateau_value[:-1])
+    leadin_samples = max(0, int(round(DESAT_TOP_LEADIN_SEC / sample_dt)))
+    plateau_duration = time_arr[plateau_last] - time_arr[plateau_first] + sample_dt
 
+    events: list[dict[str, Any]] = []
+    done_falls: set[tuple[int, int]] = set()
+    min_effective_sec = max(0.0, float(min_event_sec) - float(DESAT_MIN_SEC_TOLERANCE))
+    for candidate_start, candidate_end, _candidate_duration in _segment_mask(
+        active, time_arr, 0.0 if DESAT_COUNT_WHOLE_FALL else min_effective_sec
+    ):
+        deep_long_enough = float(_candidate_duration) >= min_effective_sec
+        first_pos = int(np.searchsorted(plateau_first, candidate_start, side="right")) - 1
+        last_pos = int(np.searchsorted(plateau_first, candidate_end, side="right")) - 1
+        if first_pos < 0:
+            continue
+        # The first fall reaches back to the top it started from; later falls inside the same
+        # below-baseline stretch each start where the SpO2 rose to (their own top).
+        top_pos = first_pos
+        while top_pos > 0 and steps_down[top_pos - 1]:
+            top_pos -= 1
+        while top_pos <= last_pos:
+            low_pos = top_pos
+            # A fall never runs past the end of the candidate's below-baseline stretch.
+            while low_pos < min(plateau_count - 1, last_pos) and steps_down[low_pos]:
+                low_pos += 1
+            next_top = low_pos + 1
+            while top_pos < low_pos and plateau_duration[top_pos] < float(DESAT_TOP_MIN_SEC):
+                top_pos += 1
+            if low_pos == top_pos or low_pos < first_pos or (top_pos, low_pos) in done_falls:
+                top_pos = next_top
+                continue
+            top = float(plateau_value[top_pos])
+            nadir = float(plateau_value[low_pos])
+            measured_drop = top - nadir
+            fall_end_index = min(int(plateau_last[low_pos]), int(candidate_end))
+            fall_sec = float(time_arr[fall_end_index] - time_arr[int(plateau_last[top_pos])] + sample_dt)
+            if measured_drop >= float(drop_percent) and (deep_long_enough or fall_sec >= min_effective_sec):
+                done_falls.add((top_pos, low_pos))
+                end_index = fall_end_index                               # last reading at the lowest point
+                core_start = int(plateau_last[top_pos])                  # last reading at the top
+                # Start a short stretch BEFORE the fall so the top value is inside the box
+                # (never earlier than the start of the top plateau itself).
+                start_index = max(int(plateau_first[top_pos]), core_start - leadin_samples)
+                events.append(
+                    {
+                        "start_index": int(start_index),
+                        "end_index": end_index,
+                        "deep_start_sec": float(time_arr[max(int(candidate_start), int(plateau_first[top_pos]))]),
+                        "start_sec": float(time_arr[start_index]),
+                        "end_sec": float(time_arr[end_index]),
+                        "duration_sec": float(time_arr[end_index] - time_arr[start_index] + sample_dt),
+                        "baseline_spo2": top,
+                        "nadir_sec": float(time_arr[int(plateau_first[low_pos])]),
+                        "nadir_spo2": nadir,
+                        "drop_percent": float(measured_drop),
+                        "threshold_percent": float(drop_percent),
+                    }
+                )
+            top_pos = next_top
+
+    events.sort(key=lambda item: item["start_sec"])
     return events
 
 
@@ -2346,8 +2413,6 @@ def detect_apnea_events_from_dataframe(
     ):
         raise ValueError("Rolling amplitude baseline failed for analysis window.")
 
-    # Short-window twin of the same measurement, used ONLY to time how long a
-    # flat stretch really lasts (the 5 s window shortens it by ~5 s).
     amplitude_short = _continuous_breath_amplitude(airflow, estimated_fs, APNEA_CORE_WINDOW_SEC)
     analysis_drop_short = (
         1.0 - (amplitude_short[analysis_mask] / np.maximum(analysis_window_baseline, 1e-9))
@@ -2707,7 +2772,7 @@ def detect_apnea_events_from_dataframe(
                 "desat_nadir_sec": float(linked_desat["nadir_sec"]) if linked_desat else None,
                 "desat_nadir_spo2": float(linked_desat["nadir_spo2"]) if linked_desat else None,
                 "desat_baseline_spo2": float(linked_desat["baseline_spo2"]) if linked_desat else None,
-                "desat_start_sec": float(linked_desat["start_sec"]) if linked_desat else None,
+                "desat_start_sec": float(linked_desat.get("deep_start_sec", linked_desat["start_sec"])) if linked_desat else None,
                 **secondary,
             }
             if airflow_unreliable and detected_rule_label != "NO_EVENT":
