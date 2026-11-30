@@ -249,10 +249,9 @@ SPO2_LABEL_MAX_RAW_POINTS = 400
 # during playback, instead of sitting at a fixed screen slot and changing value.
 SPO2_LABEL_TARGET_COUNT = 24
 SPO2_LABEL_BUCKET_STEPS_SEC = (1, 2, 5, 10, 15, 20, 30, 60)
-# Sirf SpO2 ke liye: 60 s window me 1 s bucket = har 1 Hz reading ka apna label (koi reading
-# average me nahi chhupti, 99 ka 1 s ka blip bhi dikhta hai). 120 s me 2 s, 300 s me 5 s.
-# Pulse labels par asar nahi (wo SPO2_LABEL_TARGET_COUNT hi use karte hain).
-SPO2_LABEL_TARGET_COUNT_SPO2 = 60
+# Use the same averaged-label density as Pulse. At 1, 2 and 5 minutes this
+# keeps the readings spaced apart instead of printing nearly every sample.
+SPO2_LABEL_TARGET_COUNT_SPO2 = SPO2_LABEL_TARGET_COUNT
 # Optional: a bucket mean can hide a short desaturation. Set this above 0 to
 # also label the bucket's lowest sample when it is that many % below the mean.
 # Kept at 0 by default - the extra number sits off the plateau and reads as if
@@ -4472,9 +4471,8 @@ class SleepMonitorChart(QWidget):
             if finite_raw_time.size > 1
             else 0.0
         )
-        # Product rule: recordings shorter than one hour are rejected, and the
-        # first/last 5 minutes are always removed (never analysed untrimmed).
-        require_minimum_recording(recording)
+        # The upload minimum duration is temporarily disabled. Keep the
+        # existing edge trim for recordings that have enough data for it.
         edge_trim_seconds = RECORDING_EDGE_TRIM_SECONDS
         recording = trim_recording_edges(
             recording,
@@ -7119,15 +7117,6 @@ class SleepMonitorChart(QWidget):
             raw_duration_sec = 0.0
 
         self.last_load_rejection_message = ""
-        if raw_duration_sec > 0.0 and raw_duration_sec + 1e-6 < MIN_RECORDING_SECONDS:
-            # Too short: nothing is loaded or detected; whatever was open stays open.
-            self.last_load_rejected_for_short_duration = True
-            self.last_load_rejection_message = (
-                "Uploaded data is less than 1 hour. "
-                "Please select at least 1 hour of recording."
-            )
-            return np.array([]), {}, True
-
         self._pending_focus_first_event = float(padding_seconds) if focus_first_event else None
         self._pending_detection_result = None
         self._upload_loading_path = str(recording_path)
@@ -7740,6 +7729,7 @@ class SleepMonitorChart(QWidget):
                     if restored:
                         event["final_label"] = restored
                     event["is_manually_edited"] = False
+                    event["needs_clinician_confirmation"] = False
                     event.pop("manual_label_override", None)
                     event.pop("original_label", None)
                 continue
@@ -7752,6 +7742,7 @@ class SleepMonitorChart(QWidget):
             event["manual_label_override"] = override.get("label")
             event["final_label"] = override.get("label")
             event["is_manually_edited"] = True
+            event["needs_clinician_confirmation"] = False
             changed = True
 
         return changed
@@ -8158,6 +8149,7 @@ class SleepMonitorChart(QWidget):
                     "is_manually_edited": bool(event.get("is_manually_edited")),
                     "original_label": event.get("original_label"),
                     "evidence": list(event.get("evidence") or []),
+                    "review_reason": event.get("review_reason"),
                 }
                 dynamic_data = {
                     "label": final_label,
@@ -8168,6 +8160,7 @@ class SleepMonitorChart(QWidget):
                     "is_manually_edited": bool(event.get("is_manually_edited")),
                     "original_label": event.get("original_label"),
                     "evidence": list(event.get("evidence") or []),
+                    "review_reason": event.get("review_reason"),
                 }
                 self.selection_labels[chart_name].append(selection_data)
                 self.dynamic_selections[chart_name].append(dynamic_data)
@@ -11844,9 +11837,6 @@ class SleepMonitorChart(QWidget):
             'MSA': (92, 78, 158),
             'APNEA': (176, 60, 90),
             'HSA': (176, 124, 42),
-            'POSSIBLE_OSA': (190, 52, 68),
-            'POSSIBLE_CSA': (30, 110, 140),
-            'POSSIBLE_MSA': (92, 78, 158),
             'DE-SATURATION': (0, 131, 143),
             'SATURATION': (0, 131, 143),
             'APNEA_REVIEW': (107, 114, 128),
@@ -12402,6 +12392,8 @@ class SleepMonitorChart(QWidget):
                                 f'<span style="font-weight: 900;">{html_escape(duration_str)}</span>'
                                 '</span>'
                             )
+                        if selection_data.get("review_reason"):
+                            full_text += "\n" + str(selection_data["review_reason"])
                         overlay.setTextFormat(Qt.RichText)
                         overlay.setText(rich_text)
                         overlay.setToolTip(full_text)

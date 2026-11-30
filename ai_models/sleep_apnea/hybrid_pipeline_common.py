@@ -273,11 +273,11 @@ def trim_recording_edges(
     original_start = float(finite_master[0])
     original_end = float(finite_master[-1])
     original_span = original_end - original_start
+    # Short recordings are allowed; when the requested edge trim would remove
+    # the whole recording, keep the available timeline instead.
     if original_span <= start_seconds + end_seconds:
-        raise ValueError(
-            "Recording must be longer than the excluded start/end period "
-            f"({(start_seconds + end_seconds) / 60.0:g} minutes)."
-        )
+        start_seconds = 0.0
+        end_seconds = 0.0
 
     keep_start = original_start + start_seconds
     keep_end = original_end - end_seconds
@@ -436,9 +436,7 @@ def load_sleep_recording_frame(recording_path: str | Path, *, interpolate_signal
         path, interpolate_signals=interpolate_signals,
         preserve_recorded_airflow=preserve_recorded_airflow,
     )
-    # Same rule as the dashboard loader: only recordings of at least one hour
-    # are analysed, and the requested edge trim is always applied.
-    require_minimum_recording(recording)
+    # The one-hour minimum is temporarily disabled; apply the requested trim.
     recording = trim_recording_edges(
         recording,
         start_seconds=trim_start_seconds,

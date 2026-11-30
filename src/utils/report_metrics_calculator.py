@@ -47,13 +47,14 @@ from .recording_exclusions import exclusion_summary
 from .runtime_config import get_configured_path
 
 DEFAULT_SNORING_THRESHOLD = 5.0
-DEFAULT_MIN_SNORING_DURATION_SEC = 1.0
+DEFAULT_MIN_SNORING_DURATION_SEC = 0.3
 FIXED_SNORING_THRESHOLD = 6.0
-FIXED_MIN_SNORING_DURATION_SEC = 1.0
+FIXED_MIN_SNORING_DURATION_SEC = 0.3
 FIXED_MAX_SNORING_DURATION_SEC = None  # long continuous snoring is kept, never discarded
 # SD-card recordings: the reader already emits snore packets (adaptive noise floor,
 # min 0.3 s, merge gap 0.2 s). Each packet = one snore event (~one breath).
 # Literature-style episode = run of >= 3 consecutive snore events.
+DEVICE_PACKET_MIN_SNORING_DURATION_SEC = 0.3
 SNORE_EPISODE_MAX_GAP_SEC = 6.0      # max silence between events of one episode (app-defined)
 SNORE_EPISODE_MIN_EVENTS = 3
 DEFAULT_ANALYSIS_JSON_DIR = get_configured_path("analysis_json_dir")
@@ -923,6 +924,8 @@ def _build_snoring_summary(
     ):
         events = _snore_events_from_packets(packets_arr, step_seconds)
         method = "device_packets"
+        applied_min_duration_sec = DEVICE_PACKET_MIN_SNORING_DURATION_SEC
+        threshold_display = "Adaptive device-packet threshold"
     else:
         segments = _snoring_segments(
             finite, threshold=threshold, step_seconds=step_seconds,
@@ -931,39 +934,45 @@ def _build_snoring_summary(
         events = (np.asarray(segments, dtype=float).reshape(-1, 2) * step_seconds
                   if segments else np.zeros((0, 2), dtype=float))
         method = "threshold_segments"
+        applied_min_duration_sec = float(min_duration_sec)
+        threshold_display = f"Signal magnitude > {float(threshold):g}"
 
+    # Snoring duration describes the full PSG trace shown on the dashboard.
+    # Do not drop packets because their midpoint falls outside the sleep mask:
+    # that made the report total smaller than the visible dashboard activity.
     basis, denominator = "recording", float(recording_sec)
     if denominator > 0 and events.size:
         events = events[events[:, 0] < denominator]      # keep numerator inside the analysed window
-    if sleep_flags is not None and sleep_flags.size and bool(np.any(sleep_flags)):
-        if events.size:
-            mid = (events[:, 0] + events[:, 1]) / 2.0
-            idx = np.minimum((mid / float(flag_step_seconds)).astype(int), sleep_flags.size - 1)
-            events = events[sleep_flags[idx]]
-        denominator = float(np.sum(sleep_flags)) * float(flag_step_seconds)
-        basis = "sleep"
 
     durations = events[:, 1] - events[:, 0] if events.size else np.zeros(0)
     event_count = int(durations.size)
-    total_sec = float(np.sum(durations))
-    mean_event_sec = total_sec / event_count if event_count else 0.0
+    burst_sec = float(np.sum(durations))
+    mean_event_sec = burst_sec / event_count if event_count else 0.0
     hours = denominator / 3600.0 if denominator > 0 else 0.0
-    percentage = (total_sec / denominator * 100.0) if denominator > 0 else 0.0
     index_per_hour = event_count / hours if hours > 0 else 0.0
 
     episodes = _group_snore_episodes(events)
     episode_count = int(episodes.shape[0])
     episode_durations = episodes[:, 1] - episodes[:, 0] if episode_count else np.zeros(0)
+    episode_span_sec = float(np.sum(episode_durations))
     mean_episode_sec = float(np.mean(episode_durations)) if episode_count else 0.0
     longest_episode_sec = float(np.max(episode_durations)) if episode_count else 0.0
     episode_index = episode_count / hours if hours > 0 else 0.0
+
+    # The dashboard presents a snoring episode as a cluster of packets with
+    # short gaps (up to SNORE_EPISODE_MAX_GAP_SEC). The report's primary
+    # snoring time must use that same definition, otherwise a visible 18-minute
+    # cluster is misleadingly reported as only the 4-minute sum of vibrations.
+    total_sec = episode_span_sec
+    percentage = (total_sec / denominator * 100.0) if denominator > 0 else 0.0
 
     return {
         "snoring_method": method,
         "snoring_basis": basis,
         "snoring_denominator_sec": denominator,
         "snoring_threshold": threshold,
-        "snoring_min_duration_sec": float(min_duration_sec),
+        "snoring_threshold_display": threshold_display,
+        "snoring_min_duration_sec": applied_min_duration_sec,
         "snoring_episode_definition": (
             f">= {SNORE_EPISODE_MIN_EVENTS} snore events, gap <= {SNORE_EPISODE_MAX_GAP_SEC:g} s"
         ),
@@ -977,12 +986,16 @@ def _build_snoring_summary(
         "snore_episode_index_display": f"{episode_index:.1f} /h",
         "mean_snoring_episode_duration_sec": mean_episode_sec,
         "mean_snoring_episode_duration_display": _duration_text(mean_episode_sec),
+        "total_snoring_episode_span_sec": episode_span_sec,
+        "total_snoring_episode_span_display": _duration_text(episode_span_sec),
         "longest_snoring_episode_duration_sec": longest_episode_sec,
         "longest_snoring_episode_duration_display": _duration_text(longest_episode_sec),
         "total_snoring_duration_sec": total_sec,
         "total_snoring_duration_display": _duration_text(total_sec),
-        "mean_snoring_duration_sec": mean_event_sec,
-        "mean_snoring_duration_display": _duration_text(mean_event_sec),
+        "mean_snoring_duration_sec": mean_episode_sec,
+        "mean_snoring_duration_display": _duration_text(mean_episode_sec),
+        "snoring_burst_duration_sec": burst_sec,
+        "snoring_burst_duration_display": _duration_text(burst_sec),
         "snoring_percentage": percentage,
         "snoring_percentage_display": f"{percentage:.1f} %",
         "snoring_signal_min": float(np.min(finite)) if finite.size else None,
@@ -1553,13 +1566,14 @@ def calculate_report_context(
         "positions": dict(hypopnea_row["positions"]),
     })
 
-    apnea_rows = [row_by_name[name] for name in ("Obstructive Apneas", "Central Apneas", "Mixed Apneas")]
+    apnea_names = ("Obstructive Apneas", "Central Apneas", "Mixed Apneas")
+    apnea_rows = [row_by_name[name] for name in apnea_names]
     apnea_count = sum(int(row["count_display"]) for row in apnea_rows)
     apnea_index = _label_index_per_hour(apnea_count, index_hours)
     displayed_apnea_index = float(f"{apnea_index:.1f}")
     displayed_ahi_index = displayed_apnea_index + displayed_hypopnea_index
     apnea_durations = []
-    for name in ("Obstructive Apneas", "Central Apneas", "Mixed Apneas"):
+    for name in apnea_names:
         apnea_durations.extend(
             float(event.get("duration_sec", 0.0) or 0.0)
             for event in grouped_events[name]
@@ -1630,21 +1644,12 @@ def calculate_report_context(
     else:
         diagnosis = f"{_severity_from_ahi(total_index)} hypopnea-dominant sleep-disordered breathing detected."
 
-    # Apneas whose type the effort belt could not decide are listed as obstructive
-    # only by assumption (the detector marks them). When that is most of the apneas,
-    # the report must not claim an obstructive / central / mixed pattern.
-    def _apnea_type_assumed(event: Dict[str, Any]) -> bool:
-        if event.get("apnea_type_assumed"):
-            return True
-        notes = list(event.get("flags") or []) + list(event.get("evidence") or [])
-        return any("apnea type assumed" in str(note).lower() for note in notes)
-
     apnea_events = [
         event
-        for name in ("Obstructive Apneas", "Central Apneas", "Mixed Apneas")
+        for name in apnea_names
         for event in grouped_events[name]
     ]
-    assumed_apnea_count = sum(1 for event in apnea_events if _apnea_type_assumed(event))
+    assumed_apnea_count = sum(1 for event in apnea_events if event.get("apnea_type_assumed"))
     apnea_type_undetermined = bool(apnea_events) and assumed_apnea_count * 2 >= len(apnea_events)
     oximetry = dict(analysis_results.get("oximetry", {}) or {})
     # Reports use the event-linked published HB definition. Keep the other

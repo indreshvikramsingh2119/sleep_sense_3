@@ -60,10 +60,10 @@ class ClickSeekSlider(QSlider):
 
 INTERPRETATION_DATA = {
     "General Findings": [
-        {"text": "Findings are consistent with no SLEEP APNEA (REI < 5)", "highlight": False},
-        {"text": "Findings are consistent with MILD SLEEP APNEA (REI 5-14.9)", "highlight": True},
-        {"text": "Findings are consistent with MODERATE SLEEP APNEA (REI 15-29.9)", "highlight": False},
-        {"text": "Findings are consistent with SEVERE SLEEP APNEA (REI >= 30)", "highlight": False},
+        {"text": "Findings are consistent with no SLEEP APNEA (AHI < 5)", "highlight": False},
+        {"text": "Findings are consistent with MILD SLEEP APNEA (AHI 5-14.9)", "highlight": True},
+        {"text": "Findings are consistent with MODERATE SLEEP APNEA (AHI 15-29.9)", "highlight": False},
+        {"text": "Findings are consistent with SEVERE SLEEP APNEA (AHI >= 30)", "highlight": False},
     ],
     "Therapeutic Options": [
         {"text": "Initiate Auto PAP with pressure range 4 to 16 cm H2O with routine CPAP follow-up.", "highlight": False},
@@ -78,7 +78,7 @@ INTERPRETATION_DATA = {
     ],
 }
 
-MILD_APNEA_TEXT = "Findings are consistent with MILD SLEEP APNEA (REI 5-14.9)"
+MILD_APNEA_TEXT = "Findings are consistent with MILD SLEEP APNEA (AHI 5-14.9)"
 MILD_FOLLOWUP_TEXT = "Schedule an in-lab study or repeat the home sleep apnea test if clinically indicated."
 CHECKMARK_ICON_PATH = get_asset_path("icons/iconmonstr-check-mark-1.svg").replace("\\", "/")
 

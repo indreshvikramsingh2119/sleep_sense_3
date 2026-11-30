@@ -2059,7 +2059,7 @@ class AnalysisParametersDialog(QDialog):
                 },
                 "snoring": {
                     "threshold": float(self.snoring_threshold.text()),
-                    "min_duration": max(1.0, float(self.snoring_min_duration.text())),
+                    "min_duration": max(0.3, float(self.snoring_min_duration.text())),
                     "max_duration": float(self.snoring_max_duration.text()),
                     "mean_time": float(self.snoring_mean_time.text()),
                 },
@@ -2211,12 +2211,12 @@ class AnalysisParametersDialog(QDialog):
         row2 = QHBoxLayout()
         row2.addWidget(QLabel("Min. length of a\nsnoring event:"))
 
-        self.snoring_min_duration = QLineEdit("1.0")
+        self.snoring_min_duration = QLineEdit("0.3")
         self.snoring_min_duration.setFixedWidth(50)
         self.snoring_min_duration.setReadOnly(True)
         row2.addWidget(self.snoring_min_duration)
 
-        row2.addWidget(QLabel("s  [>= 1.0]"))
+        row2.addWidget(QLabel("s  [>= 0.3]"))
         row2.addStretch()
         left_col.addLayout(row2)
 
@@ -2356,7 +2356,7 @@ class AnalysisParametersDialog(QDialog):
         self.hypopnea_respiratory_mean_time.setText("1.0")
 
         self.snoring_threshold.setText("6.0")
-        self.snoring_min_duration.setText("1.0")
+        self.snoring_min_duration.setText("0.3")
         self.snoring_max_duration.setText("5.0")
         self.snoring_mean_time.setText("0.5")
 

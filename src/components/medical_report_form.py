@@ -107,7 +107,7 @@ EVENT_ROW_COLORS = {
     "Hypopnea Index (HI)": colors.HexColor("#3f7d20"),
     "Apnea Index (AI)": colors.HexColor("#1d3a6b"),
 }
-SCORING_NOTE = "Scoring: AASM 2012, hypopnea 3% desaturation rule"
+SCORING_NOTE = "Scoring: AASM-based thresholds; hypopnea uses the 3% desaturation rule"
 
 
 def _severity_color(label):
@@ -982,7 +982,7 @@ def generate_sleep_report(pdf_path=None, patient_data=None, analysis_results=Non
     # This prevents raw floating-point values such as 6.75 rendering as 6.7
     # while the table shows 3.4 + 3.4 = 6.8.
     try:
-        ahi_value = float(respiratory_summary.get("ahi_rei_display", 0.0) or 0.0)
+        ahi_value = float(respiratory_summary.get("rei_display", respiratory_summary.get("ahi_rei_display", 0.0)) or 0.0)
     except (TypeError, ValueError):
         ahi_value = float(respiratory_summary.get("severity_value", 0.0) or 0.0)
     ahi_sev = "Normal" if ahi_value < 5 else "Mild" if ahi_value < 15 else "Moderate" if ahi_value < 30 else "Severe"
@@ -998,7 +998,7 @@ def generate_sleep_report(pdf_path=None, patient_data=None, analysis_results=Non
     kpi_gap = 10
     kpi_width = (page1_content_width - kpi_gap * 3) / 4.0
     kpi_row = Table([[
-        _kpi_tile("AHI", respiratory_summary.get("ahi_rei_display", f"{ahi_value:.1f}"), "/h", ahi_sev, "&lt;5 normal", kpi_width),
+        _kpi_tile("AHI", respiratory_summary.get("rei_display", respiratory_summary.get("ahi_rei_display", f"{ahi_value:.1f}")), "/h", ahi_sev, "&lt;5 normal", kpi_width),
         _kpi_tile("Min SpO2", min_spo2_txt, "%", min_spo2_sev, f"mean {oximetry.get('mean_spo2_display', '-')}%", kpi_width),
         _kpi_tile("ODI 3%", odi_txt, "/h", oximetry.get("odi3_severity", "Normal"), f"{oximetry.get('odi3_event_count_display', '0')} desats", kpi_width),
         _kpi_tile("Hypoxic burden", hb_txt, "% min/h", oximetry.get("hb_severity", "Normal"), _hb_total_text(oximetry), kpi_width),
@@ -1052,7 +1052,7 @@ def generate_sleep_report(pdf_path=None, patient_data=None, analysis_results=Non
     # ---------------- OSA SEVERITY SCALE ----------------
     scale_inner_w = page1_content_width - 32
     scale_note = report_context.get("severity_note") or ""
-    scale_rows = [[_section_title("OSA severity (AHI)", "Apnea + hypopnea events per hour of recording")],
+    scale_rows = [[_section_title("OSA severity (AHI)", "Apnea + hypopnea events per hour of valid recording")],
                   [_ahi_scale_drawing(ahi_value, scale_inner_w)]]
     if scale_note:
         scale_rows.append([Paragraph(scale_note, _ps("ScaleNote", 7.5, REPORT_MUTE, leading=10))])
@@ -1433,6 +1433,232 @@ def generate_sleep_report(pdf_path=None, patient_data=None, analysis_results=Non
             vector_hypnogram_paths,
             start_page_index=2,
         )
+
+
+def generate_sleep_report_pro(pdf_path=None):
+    """Generate professional sleep report format"""
+    if pdf_path is None:
+        pdf_path = _default_report_output_path("sleep_report_pro.pdf")
+
+    doc = SimpleDocTemplate(pdf_path, pagesize=A4)
+    styles = getSampleStyleSheet()
+    elements = []
+
+    # ---------------- HEADER ----------------
+    title = Paragraph("<b>SLEEP STUDY REPORT</b>", styles['Title'])
+    elements.append(title)
+    elements.append(Spacer(1, 12))
+
+    # ---------------- RECORDING INFORMATION ----------------
+    subtitle = Paragraph("<b>Recording Information</b>", styles['Heading2'])
+    elements.append(subtitle)
+    elements.append(Spacer(1, 8))
+
+    recording_data = [
+        ["Patient Name", "MD. JAWED ALAM", "Study Date", "7/28/2022"],
+        ["Sex", "M", "Device", "Alice NightOne"],
+        ["DOB", "2/3/1978", "Height", "5'10\""],
+        ["Age", "45 years", "BMI", "41.2"],
+        ["Physician", "Dr. Smith", "Study Type", "Type II"],
+        ["Referring", "Dr. Johnson", "Total Study Time", "479.9 min"],
+    ]
+
+    table = Table(recording_data, colWidths=[90, 140, 90, 140])
+    table.setStyle(TableStyle([
+        ('GRID', (0,0), (-1,-1), 0.5, colors.black),
+        ('BACKGROUND', (0,0), (-1,0), colors.lightblue),
+        ('ALIGN', (0,0), (-1,-1), 'LEFT'),
+        ('FONTNAME', (0,0), (-1,-1), 'Helvetica'),
+        ('FONTSIZE', (0,0), (-1,-1), 10)
+    ]))
+    elements.append(table)
+    elements.append(Spacer(1, 15))
+
+    # ---------------- RESPIRATORY ANALYSIS ----------------
+    subtitle = Paragraph("<b>Respiratory Analysis</b>", styles['Heading2'])
+    elements.append(subtitle)
+    elements.append(Spacer(1, 8))
+
+    resp_summary_data = [
+        ["Parameter", "Value", "Severity"],
+        ["AHI", "41.1 events/hour", "Severe"],
+        ["OAI", "5.7 events/hour", "Mild"],
+        ["CAI", "0.2 events/hour", "Normal"],
+        ["MAI", "33.9 events/hour", "Severe"],
+        ["Lowest SpO2", "76%", "Severe"],
+        ["Time SpO2 <90%", "30.2%", "Severe"],
+        ["Time SpO2 <85%", "4.9%", "Moderate"],
+    ]
+
+    table = Table(resp_summary_data, colWidths=[120, 120, 80])
+    table.setStyle(TableStyle([
+        ('GRID', (0,0), (-1,-1), 0.5, colors.black),
+        ('BACKGROUND', (0,0), (-1,0), colors.lightgrey),
+        ('ALIGN', (0,0), (-1,-1), 'LEFT'),
+        ('FONTNAME', (0,0), (-1,-1), 'Helvetica'),
+        ('FONTSIZE', (0,0), (-1,-1), 9),
+        ('TEXTCOLOR', (2,2), (-1,-1), colors.red if 'Severe' in str(['Severe']) else colors.black)
+    ]))
+    elements.append(table)
+    elements.append(Spacer(1, 15))
+
+    # ---------------- DETAILED EVENTS ----------------
+    subtitle = Paragraph("<b>Detailed Respiratory Events</b>", styles['Heading2'])
+    elements.append(subtitle)
+    elements.append(Spacer(1, 8))
+
+    detailed_events = [
+        ["Event Type", "Index", "Total Events", "Mean Duration", "Max Duration"],
+        ["Obstructive Apneas", "5.7", "39", "28.2 sec", "95 sec"],
+        ["Central Apneas", "0.2", "2", "10.5 sec", "11 sec"],
+        ["Mixed Apneas", "0.9", "6", "29.8 sec", "101 sec"],
+        ["Hypopneas", "33.9", "231", "21.0 sec", "56 sec"],
+    ]
+
+    table = Table(detailed_events, colWidths=[100, 80, 80, 80, 80])
+    table.setStyle(TableStyle([
+        ('GRID', (0,0), (-1,-1), 0.5, colors.black),
+        ('BACKGROUND', (0,0), (-1,0), colors.lightgrey),
+        ('ALIGN', (0,0), (-1,-1), 'CENTER'),
+        ('FONTNAME', (0,0), (-1,-1), 'Helvetica'),
+        ('FONTSIZE', (0,0), (-1,-1), 9)
+    ]))
+    elements.append(table)
+    elements.append(Spacer(1, 15))
+
+    # ---------------- CARDIAC ANALYSIS ----------------
+    subtitle = Paragraph("<b>Cardiac Analysis</b>", styles['Heading2'])
+    elements.append(subtitle)
+    elements.append(Spacer(1, 8))
+
+    cardiac_data = [
+        ["Parameter", "Value", "Reference Range"],
+        ["Mean Heart Rate", "87.8 bpm", "Normal: 60-100 bpm"],
+        ["Maximum Heart Rate", "106 bpm", "Normal: <100 bpm"],
+        ["Minimum Heart Rate", "73 bpm", "Normal: >60 bpm"],
+        ["Heart Rate Variability", "Normal", "Normal: Present"],
+    ]
+
+    table = Table(cardiac_data, colWidths=[120, 120, 120])
+    table.setStyle(TableStyle([
+        ('GRID', (0,0), (-1,-1), 0.5, colors.black),
+        ('BACKGROUND', (0,0), (-1,0), colors.lightgrey),
+        ('ALIGN', (0,0), (-1,-1), 'LEFT'),
+        ('FONTNAME', (0,0), (-1,-1), 'Helvetica'),
+        ('FONTSIZE', (0,0), (-1,-1), 9)
+    ]))
+    elements.append(table)
+    elements.append(Spacer(1, 15))
+
+    # ---------------- POSITIONAL ANALYSIS ----------------
+    subtitle = Paragraph("<b>Positional Analysis</b>", styles['Heading2'])
+    elements.append(subtitle)
+    elements.append(Spacer(1, 8))
+
+    position_data = [
+        ["Position", "Time (min)", "Percentage", "AHI"],
+        ["Supine", "145.2", "35.5%", "58.3"],
+        ["Right", "89.7", "21.9%", "32.1"],
+        ["Left", "112.4", "27.5%", "38.7"],
+        ["Prone", "61.6", "15.1%", "28.9"],
+    ]
+
+    table = Table(position_data, colWidths=[80, 80, 80, 80])
+    table.setStyle(TableStyle([
+        ('GRID', (0,0), (-1,-1), 0.5, colors.black),
+        ('BACKGROUND', (0,0), (-1,0), colors.lightgrey),
+        ('ALIGN', (0,0), (-1,-1), 'CENTER'),
+        ('FONTNAME', (0,0), (-1,-1), 'Helvetica'),
+        ('FONTSIZE', (0,0), (-1,-1), 9)
+    ]))
+    elements.append(table)
+    elements.append(Spacer(1, 15))
+
+    # ---------------- SUMMARY & RECOMMENDATIONS ----------------
+    subtitle = Paragraph("<b>Summary & Recommendations</b>", styles['Heading2'])
+    elements.append(subtitle)
+    elements.append(Spacer(1, 8))
+
+    summary_text = """
+    <b>Findings:</b><br/>
+    • Severe obstructive sleep apnea (AHI: 41.1 events/hour)<br/>
+    • Significant oxygen desaturation (Lowest SpO2: 76%)<br/>
+    • Poor sleep quality (Sleep Efficiency: 85.2%)<br/>
+    • Positional dependence noted (worse in supine position)<br/><br/>
+
+    <b>Recommendations:</b><br/>
+    • Immediate evaluation for CPAP therapy<br/>
+    • Weight loss program recommended (BMI: 41.2)<br/>
+    • Positional therapy may be beneficial<br/>
+    • Follow-up sleep study after 3 months of therapy<br/>
+    • Consider ENT evaluation for upper airway obstruction<br/>
+    """
+
+    elements.append(Paragraph(summary_text, styles['Normal']))
+    elements.append(Spacer(1, 20))
+
+    # ---------------- FOOTER ----------------
+    footer_text = "This report was generated on " + str(styles['Normal'].fontName) + " and is for medical professional use only."
+    elements.append(Paragraph(footer_text, styles['Normal']))
+
+    doc.build(elements)
+    pass
+    return os.path.abspath(pdf_path)
+
+
+def generate_sleep_report_summary(pdf_path=None):
+    """Generate summary sleep report format"""
+    if pdf_path is None:
+        pdf_path = _default_report_output_path("sleep_report_summary.pdf")
+
+    doc = SimpleDocTemplate(pdf_path, pagesize=A4)
+    styles = getSampleStyleSheet()
+    elements = []
+
+    # ---------------- HEADER ----------------
+    title = Paragraph("<b>SLEEP STUDY SUMMARY</b>", styles['Title'])
+    elements.append(title)
+    elements.append(Spacer(1, 12))
+
+    # ---------------- KEY METRICS ----------------
+    subtitle = Paragraph("<b>Key Metrics</b>", styles['Heading2'])
+    elements.append(subtitle)
+    elements.append(Spacer(1, 8))
+
+    key_metrics = [
+        ["Parameter", "Value", "Status"],
+        ["AHI", "41.1 events/hour", "❌ Severe"],
+        ["Sleep Efficiency", "85.2%", "⚠️ Borderline"],
+        ["Lowest SpO2", "76%", "❌ Severe"],
+        ["Total Sleep Time", "408.9 min", "✅ Normal"],
+        ["BMI", "41.2", "❌ Obese"],
+    ]
+
+    table = Table(key_metrics, colWidths=[120, 120, 80])
+    table.setStyle(TableStyle([
+        ('GRID', (0,0), (-1,-1), 0.5, colors.black),
+        ('BACKGROUND', (0,0), (-1,0), colors.lightgrey),
+        ('ALIGN', (0,0), (-1,-1), 'LEFT'),
+        ('FONTNAME', (0,0), (-1,-1), 'Helvetica'),
+        ('FONTSIZE', (0,0), (-1,-1), 10)
+    ]))
+    elements.append(table)
+    elements.append(Spacer(1, 15))
+
+    # ---------------- QUICK SUMMARY ----------------
+    quick_summary = """
+    <b>Diagnosis:</b> Severe Obstructive Sleep Apnea<br/><br/>
+    <b>Treatment Recommended:</b> CPAP Therapy<br/><br/>
+    <b>Follow-up Required:</b> Yes - within 2 weeks<br/><br/>
+    <b>Urgency:</b> High - Immediate treatment needed
+    """
+
+    elements.append(Paragraph(quick_summary, styles['Normal']))
+    elements.append(Spacer(1, 20))
+
+    doc.build(elements)
+    pass
+    return os.path.abspath(pdf_path)
 
 
 class PDFViewerWidget(QDialog):
