@@ -136,14 +136,13 @@ EFFORT_NOISE_MARGIN = 1.25
 EFFORT_MIN_BELT_SNR = 6.0
 # Adults: central apnea = apnea (>= MIN_EVENT_SEC) + absent effort. The pediatric 20 s / 3 pt extra rule is not used.
 UNTYPED_APNEA_LABEL = "BEST_GUESS"
-# True : an apnea is still scored when no usable effort belt exists (it is labelled APNEA, type unknown).
-# False: when the effort belt is missing/too weak for the WHOLE recording, apnea is NOT scored; the airflow
-#        events go to the review list instead.
-SCORE_APNEA_WITHOUT_EFFORT = False
+# If airflow meets the apnea rule but effort cannot type the event, score it
+# as OSA by the application's configured fallback and flag the assumption.
 _EFFORT_NOISE_COUNTS = 0.0
 _SCORED_LABELS = {"OSA", "CSA", "MSA", "APNEA", "HYPOPNEA"}
 DESAT_DROP_PERCENT = 3.0
 DESAT_LINK_WINDOW_SEC = 45.0
+HSA_DESAT_START_TOLERANCE_SEC = 1.0
 # SpO2 sensor dropout handling. A short no-signal interval makes a linked
 # desaturation unknown rather than proving that no desaturation occurred.
 SPO2_DROPOUT_MIN_SEC = 3.0
@@ -258,6 +257,7 @@ class DetectedApneaEvent:
     confidence_parts: dict[str, float] | None = None
     flags: list[str] | None = None
     review_reason: str | None = None
+    apnea_type_assumed: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -572,7 +572,6 @@ NIGHT_REFERENCE_WINDOW_SEC = 1800.0
 NIGHT_REFERENCE_MIN_SEC = 300.0
 NIGHT_REFERENCE_FLAT_RATIO = 0.15
 APNEA_MAX_NIGHT_REF_RATIO = 0.25
-HYPOPNEA_MAX_NIGHT_REF_RATIO = 0.70
 # Promotion gate: a hypopnea at the sensor noise floor with a weak local
 # baseline is treated as an apnea candidate because the weak reference makes
 # the measured drop look smaller than it is.
@@ -838,6 +837,7 @@ def _rolling_aasm_baseline(
     std_val = roll_std[end_index]
     valid = roll_count[end_index]
     p90 = roll_p90[end_index]
+
     if grid.size:
         head = amp_source[: max(1, step)]
         if np.any(np.isfinite(head)):
@@ -1510,59 +1510,29 @@ def classify_apnea_effort_type(
     abdomen_baseline_amp: float,
     fs: float = DEFAULT_SAMPLE_RATE_HZ,
 ) -> str:
-    """Classify an apnea-tier event (>=75% airflow drop) as Obstructive (OSA),
-    Central (CSA), or Mixed (MSA) based on whether breathing effort
-    (Thorax/Abdomen movement) continues during the event - the real AASM
-    signal for this distinction (not how deep the airflow drop is).
+    """Use the connected effort channel as a binary OSA / CSA discriminator.
+
+    An apnea with continuing thorax or abdomen movement is OSA; an apnea with
+    no observed movement is CSA. This intentionally does not use the
+    recording-wide SNR gate or an event-to-baseline effort-amplitude ratio.
+    A missing effort channel is left untyped by the caller.
     """
     reference = thorax_event if thorax_event is not None else abdomen_event
     if reference is None or len(reference) < 2:
-        return "OSA"
-    # Paradoxical (out-of-phase) thoraco-abdominal movement is the strongest
-    # obstructive signature -- only checkable when BOTH belts exist.
-    if thorax_event is not None and abdomen_event is not None:
-        if _thoracoabdominal_paradox(thorax_event, abdomen_event, fs):
-            return "OSA"
-
-    sample_count = len(reference)
-    midpoint = sample_count // 2
-
-    def half(segment, lo, hi):
-        return None if segment is None else segment[lo:hi]
-
-    first_half_state = _effort_state(
-        half(thorax_event, 0, midpoint), half(abdomen_event, 0, midpoint),
-        thorax_baseline_amp, abdomen_baseline_amp, fs,
-    )
-    second_half_state = _effort_state(
-        half(thorax_event, midpoint, sample_count), half(abdomen_event, midpoint, sample_count),
-        thorax_baseline_amp, abdomen_baseline_amp, fs,
-    )
-    if first_half_state == "absent" and second_half_state == "absent":
-        whole_event_ratio = _effort_ratios(
-            thorax_event, abdomen_event, thorax_baseline_amp, abdomen_baseline_amp, fs
-        )
-        whole_event_breaths = max(
-            _effort_breath_rate(thorax_event, thorax_baseline_amp, fs),
-            _effort_breath_rate(abdomen_event, abdomen_baseline_amp, fs),
-        )
-        # CSA is accepted only when BOTH whole-event checks confirm absent
-        # effort: amplitude is below 8% of baseline and the detected breathing
-        # rate is below the minimum effort rate. A weak/noisy or contradictory
-        # belt must never create a CSA label.
-        if (
-            whole_event_ratio < CENTRAL_APNEA_AMPLITUDE_CONFIRM_RATIO
-            and whole_event_breaths < EFFORT_MIN_BREATH_RATE_PER_MIN
-        ):
-            return "CSA"
         return "UNDETERMINED"
-    # AASM mixed apnea: effort ABSENT in the first part, then effort RESUMES in the
-    # second part. The reverse order (effort first, then none) is not a mixed apnea.
-    if first_half_state == "absent" and second_half_state == "present":
-        return "MSA"
-    if first_half_state == "present" and second_half_state == "present":
-        return "OSA"
-    return "UNDETERMINED"
+
+    def has_movement(segment: np.ndarray | None) -> bool:
+        if segment is None:
+            return False
+        values = _drop_nan_1d(segment)
+        if values.size < 3:
+            return False
+        # Continuing observed movement: at least two changes in the effort
+        # trace. This is deliberately absolute/binary, not SNR- or
+        # baseline-ratio-based.
+        return bool(np.count_nonzero(np.diff(values) != 0) >= 2)
+
+    return "OSA" if (has_movement(thorax_event) or has_movement(abdomen_event)) else "CSA"
 
 
 def _build_event_evidence(event: dict[str, Any]) -> list[str]:
@@ -1791,7 +1761,7 @@ def _write_text_report(result: dict[str, Any], recording_path: str | Path, outpu
 
     lines: list[str] = [
         f"report_type=rule_based_apnea_detection | source_recording={recording_path} | generated_date={generated_dt.strftime('%Y-%m-%d')} | generated_time={generated_dt.strftime('%H:%M:%S')}",
-        "formula=drop_percent=(1-event_amplitude/rolling_baseline_amplitude)*100 | amplitude=rolling max-min over a 5 s window | baseline=mean (or p90 if unstable) of the preceding 120 s, movement bursts excluded",
+        "formula=drop_percent=(1-event_amplitude/rolling_baseline_amplitude)*100 | amplitude=rolling max-min over a 5 s window | baseline=mean (or mean of 3 largest distinct breaths if unstable) of the preceding 120 s, movement bursts excluded",
         f"label_rules=AASM | Hypopnea:>={AASM_HYPOPNEA_DROP_PERCENT:.0f}%+spo2_desat>={AASM_HYPOPNEA_SPO2_DESAT_MIN:.0f}% | Apnea:>={AASM_APNEA_DROP_PERCENT:.0f}%(OSA/CSA/MSA by effort) | min_event_sec={MIN_EVENT_SEC:.1f}",
         "baseline_note=detection_uses_rolling_120s_pre_event_amplitude_baseline | hourly_peak_baselines_below_are_legacy_reference_only_not_used_for_detection",
         f"baseline_source={result.get('baseline_source', '--')}",
@@ -1853,15 +1823,15 @@ def classify_rule_event(
 
     drop_percent = drop_ratio * 100.0
 
-    if drop_percent >= AASM_APNEA_DROP_PERCENT:
-        return "APNEA_CANDIDATE"
-
-    if drop_percent >= AASM_HYPOPNEA_DROP_PERCENT:
-        # AASM hypopnea requires both the airflow drop and a confirmed SpO2
-        # desaturation; do not score an unconfirmed hypopnea.
+    # Check the mutually exclusive hypopnea range first. Apnea-range drops
+    # continue to effort typing even when a desaturation is present.
+    if AASM_HYPOPNEA_DROP_PERCENT <= drop_percent < AASM_APNEA_DROP_PERCENT:
         if spo2_usable and spo2_drop >= AASM_HYPOPNEA_SPO2_DESAT_MIN:
             return "HYPOPNEA"
         return "NO_EVENT"
+
+    if drop_percent >= AASM_APNEA_DROP_PERCENT:
+        return "APNEA_CANDIDATE"
 
     return "NO_EVENT"
 
@@ -1887,19 +1857,7 @@ def _meets_active_event_rules(event: dict[str, Any], effort_classifiable: bool) 
         return False
     if drop_percent < AASM_APNEA_DROP_PERCENT:
         return False
-    if label != "CSA":
-        return True
-
-    effort = event.get("effort_summary") or {}
-    whole_ratio = effort.get("whole_ratio")
-    breaths_per_min = effort.get("breaths_per_min")
-    return bool(
-        effort_classifiable
-        and whole_ratio is not None
-        and breaths_per_min is not None
-        and float(whole_ratio) < CENTRAL_APNEA_AMPLITUDE_CONFIRM_RATIO
-        and float(breaths_per_min) < EFFORT_MIN_BREATH_RATE_PER_MIN
-    )
+    return True
 
 
 def _spo2_dropout_supports_hypopnea(time_sec, spo2, start_index, end_index):
@@ -2294,12 +2252,13 @@ def detect_apnea_events_from_dataframe(
     if effort_baseline is not None:
         _belt_amp = effort_baseline[0] if effort_baseline[0] > 0 else effort_baseline[1]
         _snr = (_belt_amp / _noise_counts) if _noise_counts > 0 else float("inf")
-        effort_classifiable = _snr >= EFFORT_MIN_BELT_SNR
+        # OSA / CSA typing uses observed effort movement only. Do not suppress
+        # labels on a recording-wide SNR or effort-amplitude-ratio threshold.
+        effort_classifiable = True
         print(
             f"Effort belt: normal breath {_belt_amp:.1f} counts, noise floor {_noise_counts:.1f} counts "
             f"-> SNR {_snr:.1f} "
-            + ("(OK: apnea type is classified from effort)" if effort_classifiable
-               else f"(< {EFFORT_MIN_BELT_SNR:.0f}: too weak, apneas are NOT typed as OSA/MSA/CSA)")
+            + "(apnea type is classified from observed effort movement)"
         )
     thorax_typical_breath = 0.0
     if thorax is not None and len(thorax) == len(time_sec):
@@ -2510,15 +2469,14 @@ def detect_apnea_events_from_dataframe(
 
     label_specs = [
         (
-            # AASM: apnea needs the >=75% drop itself to last >=10 s. The 10 s
-            # test is applied AFTER _refine_apnea_core re-measures the core.
-            "APNEA_CANDIDATE",
-            lambda x: x >= AASM_APNEA_DROP_PERCENT,
+            "HYPOPNEA",
+            lambda x: (x >= AASM_HYPOPNEA_DROP_PERCENT) & (x < AASM_APNEA_DROP_PERCENT),
             CORE_MIN_SEC,
         ),
         (
-            "HYPOPNEA",
-            lambda x: (x >= AASM_HYPOPNEA_DROP_PERCENT) & (x < AASM_APNEA_DROP_PERCENT),
+            # Apnea needs the >=90% short-window drop itself to last >=10 s.
+            "APNEA_CANDIDATE",
+            lambda x: x >= AASM_APNEA_DROP_PERCENT,
             CORE_MIN_SEC,
         ),
     ]
@@ -2541,8 +2499,9 @@ def detect_apnea_events_from_dataframe(
     raw_segment_count = 0
 
     for expected_label, label_mask_fn, label_min_sec in label_specs:
-        label_mask = label_mask_fn(analysis_drop_percent)
-        # APNEA: the >=75% core itself must last >=10 s (AASM). HYPOPNEA: a
+        drop_trace = analysis_drop_short if expected_label == "APNEA_CANDIDATE" else analysis_drop_percent
+        label_mask = label_mask_fn(drop_trace)
+        # APNEA: the >=90% core itself must last >=10 s. HYPOPNEA: a
         # short core is allowed because the 30% boundary expansion below
         # defines the true event extent, then the 10 s rule is applied.
         label_segments = _segment_mask(label_mask, analysis_time, label_min_sec)
@@ -2550,17 +2509,13 @@ def detect_apnea_events_from_dataframe(
 
         for core_start, core_end, _core_duration_sec in label_segments:
             if expected_label == "APNEA_CANDIDATE":
-                # Re-measure the >=75% core on the short window, then apply the
-                # AASM 10 s rule to the TRUE length.
-                core_start, core_end = _refine_apnea_core(
-                    core_start, core_end, analysis_drop_short, AASM_APNEA_DROP_PERCENT
-                )
+                # This core was found directly on the 1 s amplitude trace.
                 core_duration_sec = float(
                     analysis_time[core_end] - analysis_time[core_start] + sample_dt
                 )
                 if core_duration_sec < MIN_EVENT_SEC:
                     continue
-                # AASM: an apnea's duration IS the >=75% stretch. Do NOT widen
+                # An apnea's duration IS the >=90% stretch. Do NOT widen
                 # it out to the 30% hypopnea boundary, or the box swallows the
                 # normal-looking ramp breaths on either side.
                 local_start, local_end = core_start, core_end
@@ -2638,7 +2593,8 @@ def detect_apnea_events_from_dataframe(
             event_min_airflow = float(np.nanmin(core_airflow))
             event_mean_airflow = float(np.nanmean(core_airflow))
             event_peak_airflow = float(np.nanmax(core_airflow))
-            core_amplitude = amplitude_all[core_start_index:core_end_index + 1]
+            core_amplitude_source = amplitude_short if expected_label == "APNEA_CANDIDATE" else amplitude_all
+            core_amplitude = core_amplitude_source[core_start_index:core_end_index + 1]
             event_airflow_amplitude = (
                 float(np.nanmedian(core_amplitude))
                 if len(core_amplitude) > 0
@@ -2810,7 +2766,6 @@ def detect_apnea_events_from_dataframe(
                 if (
                     expected_label == "HYPOPNEA"
                     and drop_percent >= AASM_HYPOPNEA_DROP_PERCENT
-                    and night_amplitude_ratio <= HYPOPNEA_MAX_NIGHT_REF_RATIO
                     and (secondary["spo2_missing"] or spo2_dropout_hit)
                     and (float(secondary["pulse_response"].get("rise_bpm") or 0.0) >= PULSE_RISE_AROUSAL_BPM
                          or drop_percent >= REVIEW_HYPOPNEA_MIN_DROP_PERCENT)
@@ -2839,7 +2794,6 @@ def detect_apnea_events_from_dataframe(
                             ) >= NEAR_MISS_DESAT_MIN_MODERATE_DROP
                         )
                     )
-                    and night_amplitude_ratio <= HYPOPNEA_MAX_NIGHT_REF_RATIO
                     and not any(
                         min(float(item["end_sec"]), float(time_sec[end_index]))
                         - max(float(item["start_sec"]), float(time_sec[start_index]))
@@ -2881,8 +2835,7 @@ def detect_apnea_events_from_dataframe(
                 and night_amplitude_ratio > APNEA_MAX_NIGHT_REF_RATIO
             ):
                 if (
-                    night_amplitude_ratio <= HYPOPNEA_MAX_NIGHT_REF_RATIO
-                    and spo2_usable
+                    spo2_usable
                     and spo2_measurable
                     and spo2_drop >= AASM_HYPOPNEA_SPO2_DESAT_MIN
                 ):
@@ -2902,7 +2855,6 @@ def detect_apnea_events_from_dataframe(
                     )
                     if (
                         not airflow_unreliable
-                        and night_amplitude_ratio <= HYPOPNEA_MAX_NIGHT_REF_RATIO
                         and spo2_usable and spo2_measurable
                         and raw_dip >= NEAR_MISS_DESAT_MIN
                         and not overlaps_review
@@ -2929,18 +2881,6 @@ def detect_apnea_events_from_dataframe(
                         f"({event_reference_amplitude:.1f})"
                     )
                     continue
-            elif (
-                detected_rule_label == "HYPOPNEA"
-                and night_amplitude_ratio > HYPOPNEA_MAX_NIGHT_REF_RATIO
-            ):
-                print(
-                    f"Rejected hypopnea {time_sec[start_index]:.0f}s-"
-                    f"{time_sec[end_index]:.0f}s: amplitude "
-                    f"{event_airflow_amplitude:.1f} is "
-                    f"{night_amplitude_ratio * 100:.0f}% of typical breathing"
-                )
-                continue
-
             if detected_rule_label == "NO_EVENT":
                 continue
 
@@ -2965,13 +2905,13 @@ def detect_apnea_events_from_dataframe(
                         fs=estimated_fs,
                     )
                 if effort_baseline is None or not effort_classifiable or typed == "UNDETERMINED":
-                    # The effort belt cannot tell the type: never guess OSA. The event only carries the
-                    # neutral label "APNEA" until the block below takes it out of the scored events.
-                    typed = "APNEA"
+                    # Fallback requested by the scoring workflow: unknown effort
+                    # type is counted as OSA, with the assumption retained in metadata.
+                    typed = "OSA"
                     candidate_record["apnea_type_assumed"] = True
                     print(
                         f"Apnea at {float(time_sec[start_index]):.0f}s: type cannot be decided "
-                        "from effort -> not scored as OSA/CSA/MSA"
+                        "from effort -> scored as OSA by fallback"
                     )
                 rule_label = typed
 
@@ -3019,12 +2959,21 @@ def detect_apnea_events_from_dataframe(
             previous["variability_score"] = max(previous["variability_score"], event["variability_score"])
             continue
 
-        # Overlapping events with different labels: keep the DEEPER one whole
-        # and TRIM the shallower one to its non-overlapping part instead of
-        # deleting it. The reduced breathing that leads into an apnea is real
-        # and must still be scored when it meets the 10 s rule on its own.
+        # A qualified apnea takes the overlapping interval over a hypopnea,
+        # even if their drops were measured with different window lengths.
+        # Keep a non-overlapping hypopnea portion only if it lasts >=10 s.
         if event["start_sec"] < previous["end_sec"]:
-            new_is_deeper = float(event["airflow_drop_percent"]) > float(previous["airflow_drop_percent"])
+            apnea_labels = {"OSA", "CSA", "MSA"}
+            new_is_apnea = event["rule_label"] in apnea_labels
+            previous_is_apnea = previous["rule_label"] in apnea_labels
+            new_is_deeper = (
+                new_is_apnea and not previous_is_apnea
+                or (
+                    new_is_apnea == previous_is_apnea
+                    and float(event["airflow_drop_percent"])
+                    > float(previous["airflow_drop_percent"])
+                )
+            )
             if new_is_deeper:
                 kept_end = float(event["start_sec"])
                 if kept_end - float(previous["start_sec"]) >= MIN_EVENT_SEC:
@@ -3325,23 +3274,6 @@ def detect_apnea_events_from_dataframe(
         ]
         review_candidates.extend(long_events_for_review)
 
-    # An apnea whose type could not be decided is never scored (and never shown as OSA).
-    #  - no usable effort belt in this recording -> nothing is shown for it
-    #  - belt works, only this event is unclear   -> it goes to the review list
-    # (Done at the very end so the apnea still claims its stretch and the ramp around it is not
-    # turned into extra hypopneas.)
-    _undecided = [event for event in merged_events if event.get("apnea_type_assumed")]
-    if _undecided:
-        _undecided_ids = {id(event) for event in _undecided}
-        merged_events = [event for event in merged_events if id(event) not in _undecided_ids]
-        if effort_classifiable:
-            for event in _undecided:
-                event["review_reason"] = (
-                    f"{float(event['airflow_drop_percent']):.0f}% airflow drop for {float(event['duration_sec']):.0f}s "
-                    "(apnea range), but the effort belt could not decide OSA / CSA / MSA -- not scored, confirm manually"
-                )
-            review_candidates.extend(_undecided)
-
     # Last scoring gate: secondary processing cannot bypass the active rules.
     # Every threshold referenced here is updated by Analysis Parameters, so
     # this validation automatically follows the user's selected settings.
@@ -3435,6 +3367,7 @@ def detect_apnea_events_from_dataframe(
                 confidence=event.get("confidence"),
                 confidence_parts=event.get("confidence_parts"),
                 flags=event.get("flags"),
+                apnea_type_assumed=bool(event.get("apnea_type_assumed")),
             )
         )
 
@@ -3449,8 +3382,6 @@ def detect_apnea_events_from_dataframe(
         merged_segments=int(len(merged_events)),
         baseline_source="rolling_120s_pre_event_amplitude",
     )
-    debug_events = [_build_event_debug_line(event.to_dict(), event.event_id) for event in events]
-
     if thorax_not_connected:
         debug_summary = list(debug_summary) + [
             f"EFFORT BELT NOT CONNECTED: thorax swing {thorax_raw_swing:.1f} counts "
@@ -3461,12 +3392,98 @@ def detect_apnea_events_from_dataframe(
     if airflow_not_connected:
         events = []
         review_candidates = []
-        debug_events = []
         debug_summary = list(debug_summary) + [
             f"AIRFLOW NOT CONNECTED: best-stretch (90th pct) breath swing {raw_airflow_median_amplitude:.1f} counts "
             f"< {AIRFLOW_MIN_VALID_AMPLITUDE_COUNTS:.0f}; airflow events not scored (SpO2 desaturations only)"
         ]
         print(debug_summary[-1])
+
+    # Score qualifying review candidates in the main event list. Hypopneas
+    # still require a unique, scored >=3-point SpO2 desaturation.
+    promoted_events: list[dict[str, Any]] = []
+    claimed_desat_nadirs = {
+        float(event.desat_nadir_sec)
+        for event in events
+        if event.desat_nadir_sec is not None
+    }
+    for candidate in review_candidates:
+        suggested_label = str(candidate.get("rule_label") or "").upper()
+        candidate_start = float(candidate.get("start_sec", 0.0))
+        candidate_end = float(candidate.get("end_sec", candidate_start))
+        candidate_drop = float(candidate.get("airflow_drop_percent", 0.0) or 0.0)
+        linked_desat = next(
+            (
+                desat for desat in desaturations
+                if float(desat.get("drop_percent", 0.0) or 0.0) >= AASM_HYPOPNEA_SPO2_DESAT_MIN
+                and candidate_start - HSA_DESAT_START_TOLERANCE_SEC
+                <= float(desat["nadir_sec"])
+                <= candidate_end + DESAT_LINK_WINDOW_SEC
+                and float(desat["nadir_sec"]) not in claimed_desat_nadirs
+            ),
+            None,
+        )
+        if suggested_label in {"HYPOPNEA", "HSA"}:
+            event_label = (
+                "HSA"
+                if (
+                    MIN_EVENT_SEC <= float(candidate.get("duration_sec", 0.0) or 0.0) <= MAX_EVENT_SEC
+                    and AASM_HYPOPNEA_DROP_PERCENT <= candidate_drop < AASM_APNEA_DROP_PERCENT
+                    and candidate.get("desat_claimed_by_sec") is None
+                    and linked_desat is not None
+                )
+                else None
+            )
+        elif suggested_label in {"OSA", "CSA", "MSA"}:
+            event_label = suggested_label
+        elif suggested_label in {"APNEA", "APNEA_CANDIDATE"}:
+            event_label = "OSA"
+        else:
+            event_label = None
+        if event_label is None:
+            continue
+        if event_label == "HSA":
+            claimed_desat_nadirs.add(float(linked_desat["nadir_sec"]))
+        original_review_reason = str(candidate.get("review_reason") or "")
+        evidence = _build_event_evidence({
+            key: value for key, value in candidate.items() if key != "review_reason"
+        })
+        if event_label == "HSA":
+            desat_note = (
+                f"Nearby scored SpO2 drop {float(linked_desat['drop_percent']):.0f} points "
+                f"at {float(linked_desat['nadir_sec']):.2f}s"
+            )
+            evidence.append(desat_note)
+        promoted_event = {
+            **candidate,
+            "rule_label": event_label,
+            "final_label": event_label,
+            "suggested_label": suggested_label,
+            "needs_clinician_confirmation": False,
+            "original_review_reason": original_review_reason,
+            "evidence": evidence,
+        }
+        promoted_event.pop("review_reason", None)
+        if event_label == "HSA":
+            promoted_event.update({
+                "spo2_confirmed": True,
+                "spo2_drop": float(linked_desat["drop_percent"]),
+                "desat_nadir_sec": float(linked_desat["nadir_sec"]),
+                "desat_nadir_spo2": float(linked_desat["nadir_spo2"]),
+                "desat_baseline_spo2": float(linked_desat["baseline_spo2"]),
+                "desat_start_sec": float(linked_desat["start_sec"]),
+            })
+        promoted_events.append(promoted_event)
+    visible_events = [event.to_dict() for event in events] + promoted_events
+    visible_events.sort(key=lambda event: (float(event["start_sec"]), float(event["end_sec"])))
+    for event_id, event in enumerate(visible_events, start=1):
+        event["event_id"] = event_id
+    debug_summary = list(debug_summary) + [
+        f"scored_events={len(visible_events)} | promoted_review_events={len(promoted_events)}"
+    ]
+    debug_events = [
+        _build_event_debug_line(event, event["event_id"])
+        for event in visible_events
+    ]
 
     return {
         "baseline_source": "rolling_120s_pre_event_amplitude",
@@ -3524,16 +3541,9 @@ def detect_apnea_events_from_dataframe(
         "model_meta": model_meta,
         "debug_summary": debug_summary,
         "debug_events": debug_events,
-        "events": [event.to_dict() for event in events],
-        "review_events": [
-            {
-                **item,
-                "rule_label": "REVIEW",
-                "final_label": "REVIEW",
-                "evidence": _build_event_evidence(item),
-            }
-            for item in review_candidates
-        ],
+        "events": visible_events,
+        "confirmed_event_count": len(visible_events),
+        "review_events": [],
         "snore_channel_informative": bool(snore_informative),
         "snore_channel_active_fraction": float(snore_active_fraction),
         "desaturations": desaturations,

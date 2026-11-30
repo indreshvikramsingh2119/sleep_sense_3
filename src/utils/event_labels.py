@@ -13,6 +13,7 @@ _EVENT_LABEL_ALIASES = {
     "MSA": "MSA",
     "MIXED APNEA": "MSA",
     "MIXED": "MSA",
+    "APNEA": "OSA",
     "HSA": "HSA",
     "HYPOPNEA": "HSA",
     "HYPOPNOEA": "HSA",

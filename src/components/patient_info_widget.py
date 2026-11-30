@@ -1004,7 +1004,8 @@ class PatientInfoWidget(QWidget):
             ]
 
         scored_event_count = sum(
-            str(event.get("final_label") or event.get("rule_label") or "").upper() != "SENSOR_OFF"
+            str(event.get("final_label") or event.get("rule_label") or "").upper()
+            in {"HSA", "HYPOPNEA", "OSA", "CSA", "MSA"}
             for event in filtered_events
         )
         self.detected_count_label.setText(str(scored_event_count))
@@ -1033,6 +1034,8 @@ class PatientInfoWidget(QWidget):
             item = QListWidgetItem(
                 f"{start_text} - {end_text}\n{label} | {duration:.1f}s{manual_mark}"
             )
+            if event.get("review_reason"):
+                item.setToolTip(str(event["review_reason"]))
             item.setData(Qt.UserRole, event)
             self.detected_events_list.addItem(item)
 
