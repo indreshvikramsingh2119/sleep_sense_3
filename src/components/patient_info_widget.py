@@ -1073,17 +1073,6 @@ class PatientInfoWidget(QWidget):
         seconds = int(time_seconds % 60)
         return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
 
-    def create_summary_section(self):
-        """Stub summary section to prevent runtime errors if called."""
-        frame = QFrame()
-        frame.setObjectName("summarySection")
-        layout = QVBoxLayout(frame)
-        layout.setContentsMargins(0, 0, 0, 0)
-        label = QLabel("Weekly Summary")
-        label.setStyleSheet("font-size: 12px; color: #6b7280;")
-        layout.addWidget(label)
-        return frame
-    
     def create_avatar_section(self):
         """Create patient avatar and name section"""
         frame = QFrame()
@@ -1140,50 +1129,6 @@ class PatientInfoWidget(QWidget):
         separator.setFrameShape(QFrame.HLine)
         separator.setObjectName("separator")
         layout.addWidget(separator)
-        
-        return frame
-    
-    def create_info_card(self, icon, label_text, value_text, object_name):
-        """Create an info card with icon, label, and value"""
-        frame = QFrame()
-        frame.setObjectName(object_name)
-        frame.setMinimumHeight(80)  # Increased height from 60 to 80
-        frame.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        
-        layout = QHBoxLayout(frame)
-        layout.setContentsMargins(12, 10, 12, 10)
-        layout.setSpacing(12)
-        
-        # Icon container
-        icon_frame = QFrame()
-        icon_frame.setObjectName("iconBlue" if "Blue" in object_name else 
-                                 "iconIndigo" if "Indigo" in object_name else
-                                 "iconPurple" if "Purple" in object_name else "iconGreen")
-        icon_frame.setFixedSize(42, 42)
-        icon_layout = QVBoxLayout(icon_frame)
-        icon_layout.setContentsMargins(0, 0, 0, 0)
-        icon_label = QLabel(icon)
-        icon_label.setAlignment(Qt.AlignCenter)
-        icon_label.setStyleSheet("font-size: 18px; color: white;")
-        icon_layout.addWidget(icon_label)
-        layout.addWidget(icon_frame)
-        
-        # Text container
-        text_layout = QVBoxLayout()
-        text_layout.setSpacing(2)
-        
-        label = QLabel(label_text)
-        label.setObjectName("infoLabel")
-        label.setStyleSheet("font-size: 12px; color: #6b7280; font-weight: 500;")
-        text_layout.addWidget(label)
-        
-        value = QLabel(value_text)
-        value.setObjectName("infoValue")
-        value.setStyleSheet("font-size: 15px; font-weight: bold; color: #111827;")
-        text_layout.addWidget(value)
-        
-        layout.addLayout(text_layout)
-        layout.addStretch()
         
         return frame
     

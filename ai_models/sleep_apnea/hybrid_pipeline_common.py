@@ -17,11 +17,6 @@ import numpy as np
 import pandas as pd
 from PIL import Image
 
-LEGACY_PIPELINE_NOTE = (
-    "Legacy candidate-generation helpers retained for offline scripts. "
-    "The dashboard uses detect_apnea_from_airflow.py as the active detector."
-)
-
 CURRENT_DIR = Path(__file__).resolve().parent
 APP_ROOT = CURRENT_DIR.parents[1]
 if str(APP_ROOT) not in sys.path:
@@ -32,9 +27,6 @@ DEFAULT_MODEL_PATH = MODELS_DIR / "event_image_cnn_custom.keras"
 DEFAULT_META_PATH = MODELS_DIR / "event_image_cnn_meta.json"
 DEFAULT_CLASS_NAMES_PATH = MODELS_DIR / "event_image_cnn_class_names.json"
 DEFAULT_OUTPUT_DIR = CURRENT_DIR / "hybrid_pipeline_output"
-MPU6050_COUNTS_PER_G = 16384.0
-MOVEMENT_NOISE_FLOOR_PERCENT_G = 1.0
-
 from src.utils.sample_rate import (
     DEFAULT_SAMPLE_RATE_HZ, DETECTION_SAMPLE_RATE_HZ,
 )
@@ -57,8 +49,6 @@ EVENT_IMAGE_Y_LIMITS = {
     "body_movement": (-10, 110),
     "snoring": (-10, 110),
 }
-DEFAULT_IMAGE_SIZE = (64, 64)
-
 
 @dataclass
 class CandidateEvent:
@@ -90,56 +80,6 @@ def _resolve_existing_path(path_str: str | None, fallback: Path) -> Path:
     return fallback
 
 
-def _normalize_leading_empty_columns(numeric: pd.DataFrame) -> pd.DataFrame:
-    """Drop fully empty leading columns so signal mapping always starts from column 0."""
-    normalized = numeric.copy()
-    while normalized.shape[1] > 0:
-        first_col = pd.to_numeric(normalized.iloc[:, 0], errors="coerce")
-        if first_col.notna().sum() > 0:
-            break
-        normalized = normalized.iloc[:, 1:].reset_index(drop=True)
-    return normalized
-
-
-def _parse_body_movement(values: pd.Series) -> dict[str, pd.Series]:
-    """Parse MPU-6050 ``X|Y|Z`` samples and derive one movement-intensity trace.
-
-    The accelerometer's vector magnitude contains gravity even while the patient
-    is still.  The displayed channel therefore uses the change between adjacent
-    3-axis vectors, expressed as percent of 1 g.  Tiny changes are treated as
-    sensor noise.  The three raw axes remain available for future analysis.
-    """
-    text = values.astype("string").str.strip()
-    components = text.str.split("|", expand=True)
-    has_xyz = components.shape[1] >= 3 and components.iloc[:, :3].notna().all(axis=1).any()
-
-    if not has_xyz:
-        numeric = pd.to_numeric(values, errors="coerce")
-        return {"body_movement": numeric}
-
-    xyz = np.column_stack([
-        pd.to_numeric(components.iloc[:, axis], errors="coerce").to_numpy(dtype=float)
-        for axis in range(3)
-    ])
-    valid = np.isfinite(xyz).all(axis=1)
-    zero_vector = valid & np.all(xyz == 0.0, axis=1)
-    movement = np.full(len(xyz), np.nan, dtype=float)
-    movement[valid] = 0.0
-
-    if len(xyz) > 1:
-        adjacent_valid = valid[1:] & valid[:-1] & ~zero_vector[1:] & ~zero_vector[:-1]
-        changes = np.linalg.norm(xyz[1:] - xyz[:-1], axis=1)
-        intensity = changes / MPU6050_COUNTS_PER_G * 100.0
-        intensity[intensity < MOVEMENT_NOISE_FLOOR_PERCENT_G] = 0.0
-        movement_indices = np.flatnonzero(adjacent_valid) + 1
-        movement[movement_indices] = np.clip(intensity[adjacent_valid], 0.0, 100.0)
-
-    return {
-        "body_movement": pd.Series(movement, index=values.index),
-        "body_movement_x": pd.Series(xyz[:, 0], index=values.index),
-        "body_movement_y": pd.Series(xyz[:, 1], index=values.index),
-        "body_movement_z": pd.Series(xyz[:, 2], index=values.index),
-    }
 
 
 def _parse_sd_recording(path: Path) -> dict[str, Any]:
@@ -489,182 +429,7 @@ def preprocess_signals(
     return processed, metadata
 
 
-def _classify_rule_hint(airflow_drop: float, spo2_drop: float, movement_mean: float, snoring_mean: float) -> str:
-    # Legacy candidate-generation flow intentionally avoids subtype thresholds.
-    # The active detector in detect_apnea_from_airflow.py owns HSA/OSA/CSA labeling.
-    if airflow_drop >= 70.0 and movement_mean >= 25:
-        return "MSA"
 
-    return "REVIEW"
-
-
-def detect_rule_candidates(
-    signal_df: pd.DataFrame,
-    min_event_seconds: float = 10.0,
-    airflow_drop_threshold_percent: float = 10.0,
-    spo2_drop_threshold: float = 2.0,
-) -> list[CandidateEvent]:
-    """Legacy rule-candidate extractor used by offline helper scripts."""
-    time_values = signal_df["time_sec"].to_numpy(dtype=float)
-    if len(time_values) == 0:
-        return []
-
-    global_airflow_drop = max(float(airflow_drop_threshold_percent), 10.0)
-    window_seconds = max(60.0, min_event_seconds * 4.0)
-    step_seconds = max(10.0, min_event_seconds)
-    movement_threshold = float(signal_df["body_movement"].quantile(0.90))
-    snoring_threshold = float(signal_df["snoring"].quantile(0.90))
-
-    provisional: list[dict[str, Any]] = []
-    window_start = float(time_values[0])
-    window_end_limit = float(time_values[-1])
-
-    while window_start + window_seconds <= window_end_limit:
-        window_end = window_start + window_seconds
-        window_df = signal_df[
-            (signal_df["time_sec"] >= window_start)
-            & (signal_df["time_sec"] < window_end)
-        ]
-        if len(window_df) < 10:
-            window_start += step_seconds
-            continue
-
-        airflow = window_df["airflow"].to_numpy(dtype=float)
-        spo2 = window_df["spo2"].to_numpy(dtype=float)
-        movement = window_df["body_movement"].to_numpy(dtype=float)
-        snoring = window_df["snoring"].to_numpy(dtype=float)
-
-        airflow_median = float(np.median(airflow))
-        airflow_min = float(np.min(airflow))
-        airflow_drop_percent = max(0.0, (airflow_median - airflow_min) / max(airflow_median, 1.0) * 100.0)
-        low_airflow_threshold = max(airflow_median * 0.45, airflow_min + 2.0)
-        low_airflow_fraction = float(np.mean(airflow <= low_airflow_threshold))
-        spo2_baseline = float(np.median(spo2))
-        spo2_min = float(np.min(spo2))
-        spo2_drop = max(0.0, spo2_baseline - spo2_min)
-        movement_mean = float(np.mean(movement))
-        snoring_mean = float(np.mean(snoring))
-        movement_high_fraction = float(np.mean(movement >= movement_threshold))
-        snoring_high_fraction = float(np.mean(snoring >= snoring_threshold))
-
-        qualifies = (
-            airflow_min <= 12.0
-            and airflow_drop_percent >= global_airflow_drop
-            and low_airflow_fraction >= 0.04
-            and spo2_drop >= spo2_drop_threshold
-        )
-        if qualifies:
-            provisional.append(
-                {
-                    "start_sec": window_start,
-                    "end_sec": window_end,
-                    "airflow_baseline": airflow_median,
-                    "airflow_min": airflow_min,
-                    "airflow_drop_percent": airflow_drop_percent,
-                    "spo2_baseline": spo2_baseline,
-                    "spo2_min": spo2_min,
-                    "spo2_drop": spo2_drop,
-                    "movement_mean": movement_mean,
-                    "snoring_mean": snoring_mean,
-                    "movement_high_fraction": movement_high_fraction,
-                    "snoring_high_fraction": snoring_high_fraction,
-                }
-            )
-
-        window_start += step_seconds
-
-    merged: list[dict[str, Any]] = []
-    overlap_margin = max(15.0, min_event_seconds)
-    for row in provisional:
-        if not merged or row["start_sec"] > (merged[-1]["end_sec"] - overlap_margin):
-            merged.append(dict(row))
-            continue
-
-        active = merged[-1]
-        active["end_sec"] = max(active["end_sec"], row["end_sec"])
-        active["airflow_baseline"] = min(active["airflow_baseline"], row["airflow_baseline"])
-        active["airflow_min"] = min(active["airflow_min"], row["airflow_min"])
-        active["airflow_drop_percent"] = max(active["airflow_drop_percent"], row["airflow_drop_percent"])
-        active["spo2_baseline"] = max(active["spo2_baseline"], row["spo2_baseline"])
-        active["spo2_min"] = min(active["spo2_min"], row["spo2_min"])
-        active["spo2_drop"] = max(active["spo2_drop"], row["spo2_drop"])
-        active["movement_mean"] = max(active["movement_mean"], row["movement_mean"])
-        active["snoring_mean"] = max(active["snoring_mean"], row["snoring_mean"])
-        active["movement_high_fraction"] = max(active["movement_high_fraction"], row["movement_high_fraction"])
-        active["snoring_high_fraction"] = max(active["snoring_high_fraction"], row["snoring_high_fraction"])
-
-    candidates: list[CandidateEvent] = []
-    sample_rate_hz = estimate_sample_rate_hz(signal_df)
-    baseline_points = max(10, int(round(sample_rate_hz * 30)))
-
-    for event_counter, row in enumerate(merged, start=1):
-        start_indices = signal_df.index[signal_df["time_sec"] >= row["start_sec"]].tolist()
-        end_indices = signal_df.index[signal_df["time_sec"] >= row["end_sec"]].tolist()
-        if not start_indices:
-            continue
-
-        start_index = int(start_indices[0])
-        end_index = int(end_indices[0]) if end_indices else int(signal_df.index[-1])
-        end_index = max(start_index, min(end_index, len(signal_df) - 1))
-        candidate = _build_candidate(
-            signal_df=signal_df,
-            start_index=start_index,
-            end_index=end_index,
-            event_counter=event_counter,
-            baseline_points=baseline_points,
-        )
-        candidates.append(candidate)
-
-    return candidates
-
-
-def _build_candidate(
-    signal_df: pd.DataFrame,
-    start_index: int,
-    end_index: int,
-    event_counter: int,
-    baseline_points: int,
-) -> CandidateEvent:
-    airflow = signal_df["airflow"].to_numpy(dtype=float)
-    spo2 = signal_df["spo2"].to_numpy(dtype=float)
-    movement = signal_df["body_movement"].to_numpy(dtype=float)
-    snoring = signal_df["snoring"].to_numpy(dtype=float)
-    time_sec = signal_df["time_sec"].to_numpy(dtype=float)
-
-    baseline_start = max(0, start_index - baseline_points)
-    airflow_baseline = float(np.median(airflow[baseline_start:start_index + 1]))
-    spo2_baseline = float(np.median(spo2[baseline_start:start_index + 1]))
-
-    airflow_min = float(np.min(airflow[start_index:end_index + 1]))
-    spo2_min = float(np.min(spo2[start_index:end_index + 1]))
-    movement_mean = float(np.mean(movement[start_index:end_index + 1]))
-    snoring_mean = float(np.mean(snoring[start_index:end_index + 1]))
-
-    airflow_drop_percent = max(0.0, (airflow_baseline - airflow_min) / max(airflow_baseline, 1.0) * 100.0)
-    spo2_drop = max(0.0, spo2_baseline - spo2_min)
-
-    start_sec = float(time_sec[start_index])
-    end_sec = float(time_sec[end_index])
-    duration_sec = max(0.0, end_sec - start_sec)
-    rule_hint = _classify_rule_hint(airflow_drop_percent, spo2_drop, movement_mean, snoring_mean)
-
-    return CandidateEvent(
-        event_id=f"event_{event_counter:03d}",
-        start_sec=start_sec,
-        end_sec=end_sec,
-        duration_sec=duration_sec,
-        start_index=start_index,
-        end_index=end_index,
-        airflow_baseline=airflow_baseline,
-        airflow_min=airflow_min,
-        airflow_drop_percent=airflow_drop_percent,
-        spo2_baseline=spo2_baseline,
-        spo2_min=spo2_min,
-        spo2_drop=spo2_drop,
-        movement_mean=movement_mean,
-        snoring_mean=snoring_mean,
-        rule_hint=rule_hint,
-    )
 
 
 def create_event_window_image(
@@ -764,40 +529,6 @@ def predict_event_image(
     }
 
 
-def validate_event_with_rules(
-    candidate: CandidateEvent,
-    cnn_prediction: dict[str, Any],
-    confidence_threshold: float = 0.70,
-) -> dict[str, Any]:
-    predicted_label = str(cnn_prediction["predicted_label"])
-    confidence = float(cnn_prediction["confidence"])
-
-    if confidence < confidence_threshold:
-        final_label = candidate.rule_hint if candidate.rule_hint != "REVIEW" else predicted_label
-        status = "low_confidence_rule_override"
-        reason = f"CNN confidence {confidence:.3f} below threshold {confidence_threshold:.2f}"
-    elif candidate.rule_hint == "REVIEW":
-        final_label = predicted_label
-        status = "accepted_with_review_flag"
-        reason = "Rules found an event but could not map it confidently to one subtype."
-    elif candidate.rule_hint == predicted_label:
-        final_label = predicted_label
-        status = "accepted"
-        reason = "CNN and rule hint agree."
-    else:
-        final_label = candidate.rule_hint
-        status = "rule_override"
-        reason = f"CNN predicted {predicted_label} but rule hint favored {candidate.rule_hint}."
-
-    return {
-        "candidate_label": candidate.rule_hint,
-        "cnn_label": predicted_label,
-        "cnn_confidence": confidence,
-        "final_label": final_label,
-        "validation_status": status,
-        "validation_reason": reason,
-    }
-
 
 def generate_sleep_report(
     rows: list[dict[str, Any]],
@@ -814,62 +545,3 @@ def generate_sleep_report(
     json_path.write_text(json.dumps(rows, indent=2), encoding="utf-8")
     return {"csv": csv_path, "json": json_path}
 
-
-def run_hybrid_pipeline(
-    recording_path: str | Path,
-    output_dir: str | Path | None = DEFAULT_OUTPUT_DIR,
-    pre_event_seconds: float = 30.0,
-    post_event_seconds: float = 30.0,
-    confidence_threshold: float = 0.70,
-) -> dict[str, Any]:
-    recording_path = Path(recording_path)
-    output_dir = Path(output_dir) if output_dir is not None else DEFAULT_OUTPUT_DIR
-    image_dir = output_dir / "event_images"
-    image_dir.mkdir(parents=True, exist_ok=True)
-
-    raw_df = load_sleep_recording_frame(recording_path)
-    processed_df, preprocessing_meta = preprocess_signals(raw_df)
-    candidates = detect_rule_candidates(processed_df)
-    model, class_names, model_meta = load_cnn_model_bundle()
-
-    report_rows: list[dict[str, Any]] = []
-    for candidate in candidates:
-        image_path = image_dir / f"{candidate.event_id}.png"
-        create_event_window_image(
-            signal_df=processed_df,
-            candidate=candidate,
-            output_path=image_path,
-            pre_event_seconds=pre_event_seconds,
-            post_event_seconds=post_event_seconds,
-        )
-        cnn_prediction = predict_event_image(image_path=image_path, model=model, class_names=class_names)
-        validation = validate_event_with_rules(
-            candidate=candidate,
-            cnn_prediction=cnn_prediction,
-            confidence_threshold=confidence_threshold,
-        )
-
-        row = candidate.to_dict()
-        row["image_path"] = str(image_path)
-        row.update(validation)
-        row["top_probabilities"] = cnn_prediction["top_probabilities"]
-        report_rows.append(row)
-
-    report_paths = generate_sleep_report(
-        report_rows, output_dir=output_dir,
-        stem=recording_path.stem.replace(" ", "_"),
-    )
-    summary = {
-        "source_recording": str(recording_path),
-        "output_dir": str(output_dir),
-        "candidate_count": len(candidates),
-        "report_csv": str(report_paths["csv"]),
-        "report_json": str(report_paths["json"]),
-        "preprocessing": preprocessing_meta,
-        "model_meta": model_meta,
-    }
-    (output_dir / f"{recording_path.stem.replace(' ', '_')}_summary.json").write_text(
-        json.dumps(summary, indent=2),
-        encoding="utf-8",
-    )
-    return summary

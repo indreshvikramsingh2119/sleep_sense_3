@@ -142,6 +142,7 @@ from .plot_psg_data import (  # noqa: E402
     AXIS_SMOOTH_FLAT_HOLD_SEC,
     AXIS_SMOOTH_REFERENCE_SEC,
     THORAX_DISPLAY_LOWPASS_HZ,
+    THORAX_DISPLAY_BANDPASS_HZ,
     BODY_POSITION_VIEW_MIN,
     BODY_POSITION_VIEW_MAX,
     SPO2_FIXED_AXIS,
@@ -307,7 +308,6 @@ PULSE_LABEL_COLOR = (154, 52, 18)
 # longer zero runs remain visible as a drop to 0. Analysis data is unchanged.
 SPO2_DISPLAY_BRIDGE_MAX_SECONDS = 60.0
 # Recreate the removed SpO2 smoothing in software for the displayed trace.
-SPO2_DISPLAY_MEDIAN_WINDOW_SEC = 20.0
 # A SpO2 zero run is labeled Sensor off only when it lasts longer than 60 s.
 # Runs up to 60 s are bridged in the display and receive no sensor-off label.
 SPO2_SENSOR_OFF_LABEL_MIN_SEC = 60.0
@@ -352,157 +352,13 @@ SIGNAL_NO_GAP_FILL = ("spo2", "pulse")
 # PSG-style desaturation post-processing (AASM + Noxturnal/Profusion/ABOSA)
 # One SpO2 drop is one event. A short SpO2/Pulse=0 artifact does not split it.
 # ---------------------------------------------------------------------------
-DESAT_POSTPROCESS_ENABLED = True
-DESAT_SPO2_VALID_RANGE = (50.0, 100.0)
-DESAT_ARTIFACT_BRIDGE_SEC = 10.0
-DESAT_RECOVERY_RISE = 2.0
-DESAT_MAX_FALL_RATE = 4.0
-DESAT_MAX_DURATION_SEC = 180.0
+DESAT_POSTPROCESS_ENABLED = True  # merge/flag logic lives in detect_apnea_from_airflow
 # Display only: extend a desaturation box back to the first visible sample
 # below its baseline.  The detector's start/duration and all report metrics
 # remain untouched.
 DESAT_DISPLAY_ONSET_LOOKBACK_SEC = 60.0
 DESAT_DISPLAY_BASELINE_TOLERANCE = 0.25
 
-
-def _desat_valid_mask(values):
-    values = np.asarray(values, dtype=float)
-    low, high = DESAT_SPO2_VALID_RANGE
-    return np.isfinite(values) & (values >= low) & (values <= high)
-
-
-def _desat_index(times, seconds):
-    return int(np.searchsorted(times, float(seconds), side="left"))
-
-
-def merge_split_desaturations(
-    desaturations,
-    times,
-    spo2,
-    max_gap_sec=DESAT_ARTIFACT_BRIDGE_SEC,
-    recovery_rise=DESAT_RECOVERY_RISE,
-):
-    """Merge adjacent desaturations when SpO2 did not recover between them."""
-    if not desaturations:
-        return []
-
-    times = np.asarray(times, dtype=float)
-    spo2 = np.asarray(spo2, dtype=float)
-    items = sorted(
-        (dict(desaturation) for desaturation in desaturations),
-        key=lambda desaturation: float(desaturation["start_sec"]),
-    )
-    merged = [items[0]]
-
-    for next_desaturation in items[1:]:
-        current = merged[-1]
-        gap = float(next_desaturation["start_sec"]) - float(current["end_sec"])
-        start_index = _desat_index(times, current["end_sec"])
-        end_index = min(
-            len(spo2),
-            _desat_index(times, next_desaturation["start_sec"]) + 1,
-        )
-        gap_values = spo2[start_index:end_index]
-        gap_values = gap_values[_desat_valid_mask(gap_values)]
-
-        try:
-            current_nadir = float(current.get("nadir_spo2"))
-        except (TypeError, ValueError):
-            current_nadir = float("nan")
-
-        no_recovery = (
-            gap_values.size == 0
-            or not np.isfinite(current_nadir)
-            or float(gap_values.max()) < current_nadir + float(recovery_rise)
-        )
-        if gap <= float(max_gap_sec) and no_recovery:
-            current["end_sec"] = max(
-                float(current["end_sec"]),
-                float(next_desaturation["end_sec"]),
-            )
-            try:
-                next_nadir = float(next_desaturation.get("nadir_spo2"))
-            except (TypeError, ValueError):
-                next_nadir = current_nadir
-            nadirs = [
-                value
-                for value in (current_nadir, next_nadir)
-                if np.isfinite(value)
-            ]
-            if nadirs:
-                current["nadir_spo2"] = min(nadirs)
-                try:
-                    current["drop_percent"] = (
-                        float(current.get("baseline_spo2")) - current["nadir_spo2"]
-                    )
-                except (TypeError, ValueError):
-                    pass
-            current["duration_sec"] = (
-                current["end_sec"] - float(current["start_sec"])
-            )
-            current["merged_parts"] = int(current.get("merged_parts", 1)) + 1
-        else:
-            merged.append(next_desaturation)
-
-    return merged
-
-
-def flag_desat_quality(
-    desaturations,
-    times,
-    spo2,
-    max_fall_rate=DESAT_MAX_FALL_RATE,
-    max_duration_sec=DESAT_MAX_DURATION_SEC,
-):
-    """Flag unusually fast (>4%/s) or unusually long desaturations for review."""
-    times = np.asarray(times, dtype=float)
-    spo2 = np.asarray(spo2, dtype=float)
-
-    for desaturation in desaturations:
-        start_index = _desat_index(times, float(desaturation["start_sec"]) - 5.0)
-        end_index = min(
-            len(spo2),
-            _desat_index(times, desaturation["end_sec"]) + 1,
-        )
-        segment = spo2[start_index:end_index]
-        segment_times = times[start_index:end_index]
-        valid_indices = np.flatnonzero(_desat_valid_mask(segment))
-        flags = []
-
-        if valid_indices.size >= 2:
-            inside = valid_indices[
-                segment_times[valid_indices] >= float(desaturation["start_sec"])
-            ]
-            nadir_index = (
-                inside[np.argmin(segment[inside])]
-                if inside.size
-                else valid_indices[-1]
-            )
-            before = valid_indices[valid_indices < nadir_index]
-            if before.size:
-                peak_value = segment[before].max()
-                fall_start = before[segment[before] >= peak_value].max()
-                fall_seconds = max(
-                    float(segment_times[nadir_index] - segment_times[fall_start]),
-                    1e-3,
-                )
-                fall_rate = (
-                    float(segment[fall_start] - segment[nadir_index]) / fall_seconds
-                )
-                desaturation["fall_rate_pct_per_sec"] = round(fall_rate, 2)
-                if fall_rate > float(max_fall_rate):
-                    flags.append("fall_rate_too_fast")
-
-        if (
-            float(desaturation["end_sec"]) - float(desaturation["start_sec"])
-            > float(max_duration_sec)
-        ):
-            flags.append("too_long")
-
-        desaturation["quality_flags"] = flags
-        desaturation["needs_review"] = bool(flags)
-
-    return desaturations
 
 # Body Position processing settings.
 BODY_POSITION_BRIDGE_SEC = 10.0    # unknown stretches up to this long are bridged (0 = old)
@@ -520,7 +376,6 @@ DELETED_EVENT_EDGE_TOLERANCE_SEC = 1.0
 DELETED_EVENT_MIN_OVERLAP_RATIO = 0.7
 
 AIRFLOW_DROP_MIN_DURATION_SEC = 2.0
-AIRFLOW_EVENT_MAX_DURATION_SEC = None
 AIRFLOW_BASELINE_MIN_OCCURRENCE = 30
 
 # Prints one line per frame with the time each chart took to refresh. Turn off
@@ -877,9 +732,17 @@ DETECTION_IMPORT_ERROR = None
 try:
     from ai_models.sleep_apnea.detect_apnea_from_airflow import detect_apnea_events_from_recording
     from ai_models.sleep_apnea import detect_apnea_from_airflow as _apnea_rules
+    from ai_models.sleep_apnea.detect_apnea_from_airflow import (
+        DESAT_SPO2_VALID_RANGE,
+        flag_desat_quality,
+        merge_split_desaturations,
+    )
 except Exception as import_error:
     detect_apnea_events_from_recording = None
     _apnea_rules = None
+    DESAT_SPO2_VALID_RANGE = (50.0, 100.0)
+    flag_desat_quality = None
+    merge_split_desaturations = None
     DETECTION_IMPORT_ERROR = str(import_error)
 
 RECORDING_IMPORT_ERROR = None
@@ -3726,37 +3589,6 @@ class SleepMonitorChart(QWidget):
             self._last_time_position_emit = now
         self.time_position_updated.emit()
     
-    def refresh_charts_minimal(self):
-        """Refresh charts during playback without overlay rendering to prevent crashes"""
-        window_seconds = self.get_effective_time_window_seconds()
-        pass
-        
-        for i in range(self.charts_layout.count()):
-            container = self.charts_layout.itemAt(i).widget()
-            if container and hasattr(container, 'plot_widget'):
-                plot_widget = container.plot_widget
-                chart_name = plot_widget.chart_name
-                container.setVisible(True)
-                
-                # Update time window limits on CustomViewBox to fixed range
-                vb = plot_widget.getViewBox()
-                if hasattr(vb, 'set_time_window_limits'):
-                    vb.set_time_window_limits(0, window_seconds)
-                    pass
-                
-                # Force X-axis range to be fixed (prevent any sliding)
-                plot_widget.setXRange(0, window_seconds, padding=0)
-                
-                # Update bottom axis to show correct time ticks for new window
-                bottom_axis = plot_widget.getAxis('bottom')
-                bottom_axis.setRange(0, window_seconds)
-                
-                # Double-enforce X-axis range to prevent any sliding
-                vb = plot_widget.getViewBox()
-                if hasattr(vb, 'setLimits'):
-                    vb.setLimits(xMin=0, xMax=window_seconds, 
-                                yMin=None, yMax=None)
-
     def _apply_all_psg_mode_range_fixup(self, plot_widget, vb, x, window_seconds):
         """Clamp all-PSG charts to the last finite sample on every axis."""
         finite_x = x[np.isfinite(x)] if len(x) else np.array([])
@@ -4929,27 +4761,36 @@ class SleepMonitorChart(QWidget):
             pass
 
     def _smooth_thorax_for_display(self, values, rate):
-        """Zero-phase low-pass of the Thorax trace, for the DISPLAY copy only."""
-        cutoff = float(THORAX_DISPLAY_LOWPASS_HZ)
+        """Zero-phase 0.1-0.5 Hz band-pass of the Thorax trace, for the DISPLAY copy only.
+
+        A band-pass removes the DC level, so every segment is filtered around its own
+        median and that median is added back: the trace stays at ~2048 counts like before.
+        """
+        low_hz, high_hz = (float(v) for v in THORAX_DISPLAY_BANDPASS_HZ)
         try:
             rate = float(rate)
         except (TypeError, ValueError):
             return None
         y = np.asarray(values, dtype=float).reshape(-1)
-        if cutoff <= 0.0 or rate <= 2.5 * cutoff or y.size < 40:
+        if low_hz <= 0.0 or high_hz <= low_hz or rate <= 2.5 * high_hz or y.size < 40:
             return None
         try:
-            from scipy.signal import butter, filtfilt
-            b, a = butter(2, cutoff / (rate / 2.0))
+            from scipy.signal import butter, sosfiltfilt
+            sos = butter(2, [low_hz, high_hz], btype="bandpass", fs=rate, output="sos")
         except Exception:
             return None
         out = y.copy()
         finite = np.flatnonzero(np.isfinite(y))
         if finite.size == 0:
             return None
+        min_samples = max(30, int(round(10.0 * rate)))      # >= 1 full cycle of the 0.1 Hz edge
         for segment in np.split(finite, np.where(np.diff(finite) > 1)[0] + 1):
-            if segment.size >= 30:
-                out[segment] = filtfilt(b, a, y[segment])
+            if segment.size >= min_samples:
+                part = y[segment]
+                level = float(np.median(part))
+                out[segment] = sosfiltfilt(
+                    sos, part - level, padlen=min(segment.size - 1, int(round(10.0 * rate)))
+                ) + level
         return out
 
     def _get_thorax_signal_variant(self, variant="display"):
@@ -5171,32 +5012,6 @@ class SleepMonitorChart(QWidget):
 
         return time_data, signal_data
 
-    def _extend_edge_signal_values(self, time_data, signal_data):
-        """Fill invalid edge samples with the nearest real value for display only."""
-        time_data = np.asarray(time_data, dtype=float).reshape(-1)
-        signal_data = np.asarray(signal_data, dtype=float).reshape(-1)
-        sample_count = min(len(time_data), len(signal_data))
-        if sample_count == 0:
-            return np.array([]), np.array([])
-
-        time_data = time_data[:sample_count]
-        signal_data = signal_data[:sample_count]
-
-        finite_mask = np.isfinite(signal_data)
-        if not finite_mask.any():
-            return np.array([]), np.array([])
-
-        first_valid = int(np.argmax(finite_mask))
-        last_valid = int(len(signal_data) - 1 - np.argmax(finite_mask[::-1]))
-
-        display_signal = signal_data.copy()
-        if first_valid > 0:
-            display_signal[:first_valid] = signal_data[first_valid]
-        if last_valid + 1 < len(display_signal):
-            display_signal[last_valid + 1 :] = signal_data[last_valid]
-
-        return time_data, display_signal
-
     def _fill_leading_slow_channel_start(self, signal_data):
         """Fill leading SD warm-up zeros for display only.
 
@@ -5383,50 +5198,6 @@ class SleepMonitorChart(QWidget):
                 )
         return signal
 
-    def _smooth_display_signal(self, signal_data, window_size=5):
-        """Apply a small display-only median filter within contiguous finite segments."""
-        signal = np.asarray(signal_data, dtype=float).reshape(-1)
-        if signal.size < 3 or int(window_size) < 3:
-            return signal
-
-        smoothed = signal.copy()
-        finite_idx = np.flatnonzero(np.isfinite(signal))
-        if finite_idx.size == 0:
-            return smoothed
-
-        splits = np.where(np.diff(finite_idx) > 1)[0] + 1
-        for segment in np.split(finite_idx, splits):
-            if segment.size < 3:
-                continue
-            segment_values = signal[segment]
-            segment_smoothed = (
-                pd.Series(segment_values)
-                .rolling(window=int(window_size), center=True, min_periods=1)
-                .median()
-                .to_numpy(dtype=float)
-            )
-            smoothed[segment] = segment_smoothed
-
-        return smoothed
-
-    def _fill_display_gaps(self, signal_data, window_size=5, gap_limit=None):
-        """Display-only fill for NaN gaps so step-like signals stay continuous."""
-        signal = np.asarray(signal_data, dtype=float).reshape(-1)
-        if signal.size == 0:
-            return signal
-
-        series = pd.Series(signal).replace([np.inf, -np.inf], np.nan)
-        interpolate_kwargs = {"method": "linear", "limit_direction": "both"}
-        if gap_limit is not None:
-            interpolate_kwargs["limit"] = int(gap_limit)
-        series = series.interpolate(**interpolate_kwargs)
-
-        # Keep the display stable by lightly smoothing the interpolated line.
-        if int(window_size) >= 3:
-            series = series.rolling(window=int(window_size), center=True, min_periods=1).median()
-
-        return series.to_numpy(dtype=float)
-
     def get_airflow_detection_data_for_window(self, time_window_seconds, time_offset=0):
         """Return the airflow window reserved for event detection."""
         return self._slice_signal_for_window(
@@ -5464,21 +5235,6 @@ class SleepMonitorChart(QWidget):
 
         best = int(np.argmax(counts))
         return float(values[best]), int(counts[best])
-
-    def get_airflow_display_axis_range(self, airflow):
-        """Return an airflow graph range centered on the actual signal excursion.
-
-        Previously this always started at 0, which meant a normal breathing
-        signal (baseline ~800-950) got squashed into the top ~15% of the
-        plot. Center it the same way the Thorax chart does, using a padded
-        percentile range around the observed values instead of a fixed floor.
-        """
-        airflow = np.asarray(airflow, dtype=float).reshape(-1)
-        finite_airflow = airflow[np.isfinite(airflow)]
-        if finite_airflow.size == 0:
-            return 0.0, 100.0
-
-        return self._auto_axis_range_from_values(finite_airflow, 0.0, 100.0)
 
     def _lock_auto_axis(self, plot_widget, y_min, y_max, hard_min=None, hard_max=None):
         """Lock an auto-range chart to a data-driven range with limited headroom.
@@ -5686,34 +5442,6 @@ class SleepMonitorChart(QWidget):
 
         pad = max((high - low) * self.AXIS_FIT_PAD, 1e-6)
         return low - pad, high + pad
-
-    def _stable_axis_range(self, plot_widget, raw_min, raw_max):
-        """Return a stable axis range that only moves when necessary.
-
-        NOTE: this deliberately works off the trimmed range only. Forcing the
-        window's true min/max in here lets a single movement artifact set the
-        scale for the whole window, which flattens real breathing.
-        """
-        pad = max((float(raw_max) - float(raw_min)) * self.AXIS_BREATHING_PAD, 1e-9)
-        target = self._quantize_axis_range(raw_min - pad, raw_max + pad)
-
-        current = getattr(plot_widget, "stable_y_range", None)
-        if current is None:
-            return target
-
-        current_low, current_high = current
-        current_span = current_high - current_low
-        if current_span <= 0:
-            return target
-
-        # The trimmed signal no longer fits inside what is on screen.
-        if target[0] < current_low or target[1] > current_high:
-            return target
-
-        if (target[1] - target[0]) < current_span * self.AXIS_SHRINK_THRESHOLD:
-            return target
-
-        return current
 
     def _pin_spo2_ticks(self, plot_widget, y_min, y_max):
         """SpO2 ticks and numbers stop at 100 % even though the view goes a little higher."""
@@ -6031,36 +5759,6 @@ class SleepMonitorChart(QWidget):
                 self._apply_windowed_auto_axis(plot_widget, name, values)
         except Exception:
             pass
-
-    def _apply_dropout_axis(self, plot_widget, chart_name, y_values):
-        """Keep SpO2/Pulse on the Y range declared in ACTIVE_SIGNAL_CONFIGS."""
-        limit_min, limit_max = SIGNAL_Y_RANGES.get(chart_name, (0.0, 100.0))
-        limit_min, limit_max = float(limit_min), float(limit_max)
-        finite_values = np.asarray(y_values, dtype=float).reshape(-1)
-        finite_values = finite_values[np.isfinite(finite_values)]
-        has_zero_dropout = bool(
-            finite_values.size and float(finite_values.min()) <= 0.0
-        )
-        if has_zero_dropout:
-            limit_min = 0.0
-        try:
-            plot_widget.setLimits(yMin=limit_min, yMax=limit_max)
-        except TypeError:
-            plot_widget.setLimits(yMin=limit_min, yMax=limit_max)
-
-        zoom_range = getattr(plot_widget, "zoom_y_range", None)
-        if zoom_range is not None:
-            y_min, y_max = float(zoom_range[0]), float(zoom_range[1])
-            pass
-            if has_zero_dropout and y_min > 0.0:
-                y_min = limit_min
-        else:
-            y_min, y_max = limit_min, limit_max
-
-        try:
-            plot_widget.setYRange(y_min, y_max, padding=0)
-        except TypeError:
-            plot_widget.setRange(yRange=[y_min, y_max], padding=0)
 
     def _axis_typical_levels(self, y_values, window_seconds, offset_seconds, reference=None, reach_factor=None, ahead=None, movement_limit=None):
         """(typical_low, typical_high, normal_low, normal_high) of the visible signal, or None."""
@@ -6850,22 +6548,6 @@ class SleepMonitorChart(QWidget):
 
         return SIGNAL_Y_RANGES.get(name, (0.0, 100.0))
 
-    def apply_auto_signal_axis_range(self, plot_widget):
-        """Apply auto Y-axis range when no manual override exists."""
-        chart_name = getattr(plot_widget, "chart_name", "").strip()
-        if chart_name not in AUTO_RANGE_SIGNAL_NAMES:
-            return
-
-        if hasattr(plot_widget, "axis_properties"):
-            return
-
-        if getattr(plot_widget, "zoom_y_range", None) is not None:
-            return
-
-        y_min, y_max = self.get_signal_auto_axis_range(chart_name)
-        self._lock_auto_axis(plot_widget, y_min, y_max)
-        pass
-
         
     def load_psg_data(self, recording_path, defer_extras=False):
         """Reload the chart from the provided binary PSG recording.
@@ -7198,16 +6880,6 @@ class SleepMonitorChart(QWidget):
         if self._upload_overlay is not None and not sip.isdeleted(self._upload_overlay):
             self._upload_overlay.stop()
 
-    def set_events_panel_widget(self, widget):
-        """Optional: tell the chart which widget is the Detected Events panel
-        so the spinner covers exactly that card."""
-        self._events_panel_widget = widget
-        if self._events_panel_overlay is not None and not sip.isdeleted(self._events_panel_overlay):
-            self._events_panel_overlay.deleteLater()
-        self._events_panel_overlay = None
-        if self._detection_running:
-            self._set_detection_busy(True)
-
     def _find_events_panel(self):
         widget = self._events_panel_widget
         if widget is not None and not sip.isdeleted(widget):
@@ -7242,10 +6914,6 @@ class SleepMonitorChart(QWidget):
                 self._events_panel_overlay = overlay
             overlay.start("Detecting events...") if busy else overlay.stop()
         self.detection_busy_changed.emit(bool(busy))
-
-    def emit_current_navigation_events(self):
-        """Emit whichever event source is currently available to the side panel."""
-        self.apnea_events_updated.emit(self.get_available_navigation_events())
 
     def _normalize_detected_panel_event(self, event: dict, source_hint: str | None = None) -> dict | None:
         """Convert stored selection data into the side-panel event shape."""
@@ -7320,10 +6988,6 @@ class SleepMonitorChart(QWidget):
             )
             if normalized is not None
         ]
-
-    def get_all_detected_events(self):
-        """Return the full-dataset event list for stable counts and side-panel display."""
-        return self._get_panel_detected_events()
 
     def emit_detected_events_panel(self):
         """Emit the full detected-event list for the side panel.
@@ -7767,12 +7431,6 @@ class SleepMonitorChart(QWidget):
         self._save_manual_label_overrides()
         self._apply_manual_label_overrides_to_auto_result()
         return True
-
-    def set_manual_label_for_event(self, event: dict, label_type: str) -> bool:
-        """Persist a manual label override for a detected auto event."""
-        if not isinstance(event, dict):
-            return False
-        return self._set_manual_label_override_for_selection(event, label_type)
 
     def reset_manual_label_for_event(self, event: dict) -> bool:
         """Remove a manual label override for a detected auto event."""
@@ -8345,28 +8003,6 @@ class SleepMonitorChart(QWidget):
         self.update_detection_summary_label()
         return True
 
-    def focus_on_next_event(self) -> bool:
-        """Jump to the next event after the current window center."""
-        events = sorted(self.get_available_navigation_events(), key=lambda event: float(event["start_sec"]))
-        if not events:
-            return False
-        center_time = self.current_time_offset + (self.get_effective_time_window_seconds() / 2.0)
-        for event in events:
-            if float(event["start_sec"]) > center_time:
-                return self.focus_on_event(event)
-        return self.focus_on_event(events[-1])
-
-    def focus_on_previous_event(self) -> bool:
-        """Jump to the previous event before the current window center."""
-        events = sorted(self.get_available_navigation_events(), key=lambda event: float(event["start_sec"]))
-        if not events:
-            return False
-        center_time = self.current_time_offset + (self.get_effective_time_window_seconds() / 2.0)
-        for event in reversed(events):
-            if float(event["start_sec"]) < center_time:
-                return self.focus_on_event(event)
-        return self.focus_on_event(events[0])
-
     def update_detection_summary_label(self):
         """Show event detection summary in the control bar."""
         if not hasattr(self, "detection_summary_label"):
@@ -8413,89 +8049,6 @@ class SleepMonitorChart(QWidget):
         if hasattr(self, "next_event_btn"):
             self.next_event_btn.setEnabled(True)
  
-    def generate_realistic_snoring(self, raw_snoring, airflow):
-        """Generate realistic snoring vibration waveforms from single-point values
-        
-        Parameters:
-        - raw_snoring: Single-point snoring intensity values from the recording
-        - airflow: Airflow signal for synchronization
-        
-        Returns:
-        - Realistic snoring waveform with vibration packets
-        """
-        sampling_rate = self.channel_rate("snoring")
-        snoring_waveform = np.zeros_like(raw_snoring, dtype=np.float64)
-        
-        # Find snoring events (values above threshold)
-        snoring_threshold = 5
-        snoring_indices = np.where(raw_snoring > snoring_threshold)[0]
-        
-        if len(snoring_indices) == 0:
-            return snoring_waveform
-        
-        # Group consecutive indices into snoring events
-        events = []
-        current_event = [snoring_indices[0]]
-        
-        for idx in snoring_indices[1:]:
-            if idx - current_event[-1] <= 2:  # Consecutive within 2 samples
-                current_event.append(idx)
-            else:
-                events.append(current_event)
-                current_event = [idx]
-        
-        if current_event:
-            events.append(current_event)
-        
-        # Generate vibration waveform for each snoring event
-        for event in events:
-            if len(event) < 1:
-                continue
-            
-            start_idx = event[0]
-            intensity = raw_snoring[start_idx]
-            
-            # Calculate burst duration based on intensity (0.5-2 seconds)
-            duration_samples = int(np.clip(intensity / 20.0, 0.5, 2.0) * sampling_rate)
-            
-            # Frequency based on intensity (8-25 Hz)
-            frequency = np.clip(8 + (intensity / 100.0) * 17, 8, 25)
-            
-            # Amplitude based on intensity (5-40)
-            amplitude = np.clip(intensity / 2.0, 5, 40)
-            
-            # Generate vibration burst
-            t = np.linspace(0, duration_samples / sampling_rate, duration_samples)
-            
-            # Create sine wave with multiple oscillations
-            vibration = np.sin(2 * np.pi * frequency * t)
-            
-            # Apply Hanning envelope for natural fade-in/fade-out
-            envelope = np.hanning(len(vibration))
-            vibration *= envelope
-            
-            # Scale by amplitude
-            vibration *= amplitude
-            
-            # Add noise for realism
-            noise = np.random.normal(0, amplitude * 0.1, len(vibration))
-            vibration += noise
-            
-            # Synchronize with airflow (boost during airflow peaks)
-            if start_idx + duration_samples < len(airflow):
-                airflow_segment = airflow[start_idx:start_idx + duration_samples]
-                if len(airflow_segment) > 0:
-                    airflow_normalized = (airflow_segment - np.mean(airflow_segment)) / (np.std(airflow_segment) + 1e-6)
-                    vibration *= (1 + 0.3 * airflow_normalized)
-            
-            # Place the burst in the waveform
-            end_idx = min(start_idx + duration_samples, len(snoring_waveform))
-            actual_duration = end_idx - start_idx
-            if actual_duration > 0:
-                snoring_waveform[start_idx:end_idx] += vibration[:actual_duration]
-        
-        return snoring_waveform
-
     def smooth_data(self, x_data, y_data, window_size=5):
         """Apply smoothing to data using moving average for medical-grade smoothness"""
         if len(y_data) < window_size:
@@ -9872,107 +9425,7 @@ class SleepMonitorChart(QWidget):
             self.drag_start_pos = event.pos()
             # No revert button functionality
     
-    def continue_drag(self, event, graph_name):
-        """Continue drag operation"""
-        if self.dragged_graph and event.buttons() == Qt.LeftButton:
-            # Calculate drag distance
-            drag_distance = event.pos().y() - self.drag_start_pos.y()
-            
-            # If dragged down enough, just track the drag without removing from layout
-            if abs(drag_distance) > 20:
-                if not hasattr(self.dragged_graph, '_is_dragging'):
-                    self.dragged_graph._is_dragging = True
                     # Don't remove from layout, just track drag state
-    
-    def end_drag(self, event, graph_name):
-        """End drag operation"""
-        if self.dragged_graph:
-            # No revert button to hide
-            
-            # If was being dragged, find new position and reinsert
-            if hasattr(self.dragged_graph, '_is_dragging'):
-                delattr(self.dragged_graph, '_is_dragging')
-                
-                # Find drop position based on mouse
-                drop_pos = event.pos()
-                
-                # Find which position to insert at
-                insert_index = self.find_drop_position(drop_pos)
-                
-                # Reinsert at new position
-                self.dragged_graph.setParent(self.charts_widget)
-                self.charts_layout.insertWidget(insert_index, self.dragged_graph)
-                
-                pass
-            
-            self.dragged_graph = None
-    
-    def find_drop_position(self, drop_pos):
-        """Find the correct position to insert dragged graph"""
-        for i in range(self.charts_layout.count()):
-            widget = self.charts_layout.itemAt(i).widget()
-            if widget:
-                widget_rect = widget.geometry()
-                if drop_pos.y() < widget_rect.center().y():
-                    return i
-        
-        # If below all, insert at end
-        return self.charts_layout.count()
-    
-    def restore_hidden_graph_from_dropdown(self, index):
-        """Restore a hidden graph when selected from dropdown"""
-        # Ignore the placeholder item (index 0)
-        if index == 0:
-            return
-        
-        # Get the graph name from dropdown
-        hidden_dropdown = getattr(self, 'dashboard_hidden_graphs_dropdown', None) or getattr(self, 'hidden_graphs_dropdown', None)
-        if not hidden_dropdown:
-            return
-            
-        graph_name = hidden_dropdown.itemText(index)
-        
-        # Use the new restore functionality
-        self.restore_hidden_graph(graph_name)
-        
-        # Reset dropdown to placeholder
-        hidden_dropdown.setCurrentIndex(0)
-                    
-    def toggle_line_visibility(self, label, chart_name, plot_curve):
-        """Toggle visibility of graph line when label is clicked"""
-        # Check if the line is currently hidden
-        if hasattr(plot_curve, '_is_hidden') and plot_curve._is_hidden:
-            # Show the line
-            plot_curve.setVisible(True)
-            plot_curve._is_hidden = False
-            label.setStyleSheet("""
-                QLabel#chartSideLabel {
-                    font-size: 10px;
-                    font-weight: bold;
-                    color: #4b5563;
-                    background-color: #f9fafb;
-                    border: 1px solid #e5e7eb;
-                    border-radius: 4px;
-                    padding: 2px;
-                }
-            """)
-            pass
-        else:
-            # Hide the line
-            plot_curve.setVisible(False)
-            plot_curve._is_hidden = True
-            label.setStyleSheet("""
-                QLabel#chartSideLabel {
-                    font-size: 10px;
-                    font-weight: bold;
-                    color: #9ca3af;
-                    background-color: #f8fafc;
-                    border: 1px solid #d1d5db;
-                    border-radius: 4px;
-                    padding: 2px;
-                }
-            """)
-            pass
     
     def zoom_vertical(self, plot_widget, zoom_factor):
         """Zoom in/out vertically on the plot"""
@@ -10202,50 +9655,6 @@ class SleepMonitorChart(QWidget):
         # same helpers used by startup, scrolling, and playback.
         pass
     
-    def forward_playback(self):
-        """Fast forward playback"""
-        pass
-        if self.is_playing:
-            # Jump forward by current time window
-            self.current_time = self.current_time.addSecs(self.current_time_window)
-            
-            #  UPDATE OFFSET (never scroll past the end of the recording)
-            self.current_time_offset = min(
-                self._get_playback_max_offset(),
-                self.current_time_offset + self.current_time_window,
-            )
-
-            #  FORCE VIEWBOX UPDATE AND PLOT REDRAW
-            end = self.get_effective_time_window_seconds()
-            for i in range(self.charts_layout.count()):
-                container = self.charts_layout.itemAt(i).widget()
-                if hasattr(container, 'plot_widget'):
-                    pw = container.plot_widget
-                    
-                    # Force X-axis range update
-                    start = 0
-                    pw.setXRange(start, end, padding=0)
-                    
-                    # Force redraw
-                    pw.getViewBox().update()
-                    pw.repaint()
-                    pass
-            
-            # DELAYED OVERLAY RENDER (IMPORTANT)
-            QTimer.singleShot(0, self.render_dynamic_selections)
-            
-            self.update_time_display()
-            pass
-    
-    def backward_playback(self):
-        """Rewind playback"""
-        pass
-        if self.is_playing:
-            # Jump backward by current time window
-            self.current_time = self.current_time.addSecs(-self.current_time_window)
-            self.update_time_display()
-            pass
-    
     def update_time_display(self):
         """Update time display without adding seconds"""
         # Use the time_position_label instead of current_time_label
@@ -10273,58 +9682,6 @@ class SleepMonitorChart(QWidget):
         self.selection_end = mouse_point
         self.selection_end_scene = scene_pos
         self.update_selection_overlay(self.selection_start, self.selection_end)
-    
-    def on_sp02_hover(self, scene_pos, plot_widget):
-        """Handle hover over SpO2 data points to show values"""
-        # Check if hover data exists (markers are enabled)
-        if not hasattr(plot_widget, 'hover_data') or plot_widget.hover_data is None:
-            return
-            
-        # Convert scene position to view coordinates
-        vb = plot_widget.getViewBox()
-        mouse_point = vb.mapSceneToView(scene_pos)
-        mouse_x = mouse_point.x()
-        mouse_y = mouse_point.y()
-        
-        # Find the nearest data point
-        hover_data = plot_widget.hover_data
-        x_data = hover_data['x']
-        y_data = hover_data['y']
-        
-        # Calculate distance to each point and find the closest one
-        min_distance = float('inf')
-        closest_index = -1
-        closest_x = 0
-        closest_y = 0
-        
-        for i in range(len(x_data)):
-            distance = np.sqrt((x_data[i] - mouse_x)**2 + (y_data[i] - mouse_y)**2)
-            if distance < min_distance:
-                min_distance = distance
-                closest_index = i
-                closest_x = x_data[i]
-                closest_y = y_data[i]
-        
-        # Show tooltip if mouse is close enough to a data point (within 0.5 units)
-        hover_threshold = 0.5
-        if min_distance < hover_threshold and closest_index >= 0:
-            # Update tooltip position and text
-            plot_widget.tooltip_label.setText(f"SpO2: {int(y_data[closest_index])}%")
-            plot_widget.tooltip_label.setPos(closest_x, closest_y + 2)  # Position above the point
-            plot_widget.tooltip_label.setVisible(True)
-            
-            # Highlight the data point by making it slightly larger
-            if hasattr(plot_widget, 'scatter_item'):
-                sizes = [8] * len(x_data)
-                sizes[closest_index] = 12  # Make the hovered point larger
-                plot_widget.scatter_item.setSize(sizes)
-        else:
-            # Hide tooltip when not hovering over a point
-            plot_widget.tooltip_label.setVisible(False)
-            
-            # Reset all points to normal size
-            if hasattr(plot_widget, 'scatter_item'):
-                plot_widget.scatter_item.setSize([8] * len(x_data))
     
     def create_pulse_markers_and_labels(self, plot_widget, x_data, y_data):
         """Pulse value labels: same windows, buckets and placement as SpO2."""
@@ -10808,48 +10165,6 @@ class SleepMonitorChart(QWidget):
                 text_item.setPos(target_x, target_y)
     
     
-    def on_mouse_clicked(self, event, plot_widget):
-        """Handle mouse click for area selection and label removal"""
-        self.clear_viewbox_rubber_band(plot_widget)
-        chart_name = plot_widget.chart_name.strip() if hasattr(plot_widget, "chart_name") else ""
-        if not self._selection_allowed_for_chart(chart_name):
-            if hasattr(event, "accept"):
-                event.accept()
-            return
-        if event.button() == Qt.LeftButton:
-            widget_pos = event.pos()
-            widget_rect = plot_widget.rect()
-            if not widget_rect.contains(widget_pos):
-                if hasattr(event, "accept"):
-                    event.accept()
-                return
-            scene_pos = plot_widget.mapToScene(widget_pos)
-            
-            import time
-            current_time = time.time()
-            if current_time - self.last_click_time < 0.1:
-                return
-            self.last_click_time = current_time
-            if self.check_label_click(plot_widget, scene_pos):
-                return
-            vb = plot_widget.getViewBox()
-            mouse_point = vb.mapSceneToView(scene_pos)
-            self.is_selecting = True
-            self.current_selection_chart = plot_widget
-            self.selection_start = mouse_point
-            self.selection_start_scene = scene_pos
-            self.selection_end = None
-            self.selection_end_scene = None
-            # Keep preview overlay hidden, don't touch persistent overlays
-            pass
-        elif event.button() == Qt.RightButton:
-            # RIGHT CLICK logic
-            if self.selection_start and self.selection_end:
-                pass
-                self.show_selection_menu()
-        if hasattr(event, "accept"):
-            event.accept()
-    
     def custom_mouse_press(self, event, plot_widget):
         """Custom mouse press handler for better selection handling"""
         self.clear_viewbox_rubber_band(plot_widget)
@@ -11148,21 +10463,6 @@ class SleepMonitorChart(QWidget):
         else:
             self.clear_selection()
     
-    def find_plot_widget_at_position(self, scene_pos):
-        """Find which plot widget contains the given scene position"""
-        for i in range(self.charts_layout.count()):
-            container = self.charts_layout.itemAt(i).widget()
-            if hasattr(container, 'findChildren'):
-                plots = container.findChildren(pg.PlotWidget)
-                if plots:
-                    plot_widget = plots[0]
-                    # Check if click is within this plot widget's bounds
-                    widget_rect = plot_widget.rect()
-                    widget_pos = plot_widget.mapFromScene(scene_pos)
-                    if widget_rect.contains(widget_pos):
-                        return plot_widget
-        return None
-    
     def finish_selection(self):
         """Finish selection and show dropdown menu (timer-based mouse release detection)"""
         if self.is_selecting and self.current_selection_chart and self.selection_start:
@@ -11248,50 +10548,6 @@ class SleepMonitorChart(QWidget):
                 text-align: center;
             }
         """)
-    
-    def get_spo2_selection_info(self):
-        """Get SpO2 values at selection start and end positions"""
-        if not self.spo2_full_data or len(self.spo2_full_data[0]) == 0:
-            return None
-        
-        if not self.selection_start or not self.selection_end:
-            return None
-        
-        try:
-            # Get SpO2 data
-            time_data, spo2_data = self.spo2_full_data
-            
-            # Convert selection positions to time values (QPointF objects)
-            start_time = self.selection_start.x()  
-            end_time = self.selection_end.x()     
-            
-            # Add current time offset to get absolute time
-            start_absolute_time = start_time + self.current_time_offset
-            end_absolute_time = end_time + self.current_time_offset
-            
-            # Find closest data points
-            start_idx = np.argmin(np.abs(time_data - start_absolute_time))
-            end_idx = np.argmin(np.abs(time_data - end_absolute_time))
-            
-            # Get SpO2 values at those positions
-            start_spo2 = spo2_data[start_idx]
-            end_spo2 = spo2_data[end_idx]
-            
-            # Calculate difference
-            difference = end_spo2 - start_spo2
-            
-            return {
-                'start_value': start_spo2,
-                'end_value': end_spo2,
-                'difference': difference,
-                'start_time': start_absolute_time,
-                'end_time': end_absolute_time,
-                'point_difference': abs(end_idx - start_idx)
-            }
-            
-        except Exception as e:
-            print(f"Error calculating SpO2 selection info: {e}")
-            return None
     
     def get_most_recent_label(self, chart_name):
         """Get the most recently applied label for a chart"""
@@ -12485,58 +11741,6 @@ class SleepMonitorChart(QWidget):
         self.schedule_selection_render()
     
         
-    def add_spo2_statistics_overlay(self, plot_widget, container):
-        """Add SpO2 statistics overlay to the plot container"""
-        if not self.spo2_statistics:
-            return
-        
-        # Create statistics label - only show desaturation events for SpO2
-        stats_text = f"""
-SpO2 Statistics:
-Mean: {self.spo2_statistics['mean']:.1f}%
-Min: {self.spo2_statistics['min']:.1f}%
-Max: {self.spo2_statistics['max']:.1f}%
-HB: {self.spo2_statistics['hypoxic_burden']:.2f} %-min
-Longest <95: {self.spo2_statistics['longest_duration_sec']:.1f}s
-Events <=92: {self.spo2_statistics['desaturation_events']}
-        """.strip()
-        
-        stats_label = QLabel(container)
-        stats_label.setText(stats_text)
-        stats_label.setStyleSheet(f"""
-            QLabel#signalLabel {{
-                background-color: rgba(0, 0, 0, 0.8);
-                color: white;
-                font-size: 9px;
-                font-weight: 700;
-                padding: 2px;
-                border-radius: 3px;
-            }}
-        """)
-        stats_label.setAlignment(Qt.AlignTop | Qt.AlignLeft)
-        stats_label.setObjectName("spo2StatisticsLabel")
-        
-        # Position the overlay in top-right corner
-        stats_label.move(container.width() - 200, 10)
-        stats_label.resize(190, 90)  # Reduced height due to fewer lines
-        stats_label.show()
-        
-        # Store reference for updates
-        plot_widget.stats_label = stats_label
-        
-        # Update position when container resizes
-        def update_stats_position():
-            if hasattr(plot_widget, 'stats_label') and plot_widget.stats_label:
-                plot_widget.stats_label.move(container.width() - 200, 10)
-        
-        # Connect resize event
-        container.stats_update_func = update_stats_position
-    
-    def update_spo2_statistics_overlay(self, plot_widget, container):
-        """Update SpO2 statistics overlay with current data - DISABLED"""
-        # Statistics overlay disabled - no longer creating overlay
-        pass
-    
     def show_selection_warning(self):
         """Show warning popup when user tries to interact during active selection"""
         msg = QMessageBox(self)
@@ -12559,124 +11763,6 @@ Events <=92: {self.spo2_statistics['desaturation_events']}
         super().resizeEvent(event)
         if hasattr(self, 'watermark'):
             self.watermark.setGeometry(self.charts_widget.rect()) 
-
-    def _get_analysis_json_path(self):
-        """Find the analysis JSON file for the current session."""
-        try:
-            recording_path = getattr(self, "current_recording_path", None) or getattr(
-                self, "loaded_recording_path", None
-            )
-            if not recording_path:
-                return None
-
-            recording_filename = os.path.basename(recording_path)
-            recording_base = os.path.splitext(recording_filename)[0]
-            import glob
-            analysis_dirs = [
-                Path(recording_path).parent.parent / "analysis_json",
-                get_configured_path("analysis_json_dir"),
-            ]
-            files = []
-            for analysis_dir in analysis_dirs:
-                if analysis_dir.exists():
-                    files.extend(glob.glob(str(analysis_dir / f"{recording_base}_analysis_*.json")))
-            if files:
-                return max(set(files), key=os.path.getctime)
-            return None
-        except Exception as error:
-            pass
-            return None
-
-    def _load_sensor_off_segments(self, analysis_json_path):
-        """Load sensor-off segments from an analysis results JSON file."""
-        try:
-            if not analysis_json_path or not os.path.exists(analysis_json_path):
-                return []
-
-            with open(analysis_json_path, "r", encoding="utf-8") as file_handle:
-                analysis_data = json.load(file_handle)
-            return analysis_data.get("sensor_off_segments", []) or []
-        except Exception as error:
-            pass
-            return []
-
-    def _mask_airflow_during_sensor_off(self, airflow, time_array, sensor_off_segments):
-        """Replace sensor-off airflow samples with a flat baseline for display."""
-        if not sensor_off_segments or len(airflow) == 0:
-            return airflow
-
-        masked_airflow = np.array(airflow, dtype=float, copy=True)
-        baseline_end = max(1, int(len(masked_airflow) * 0.1))
-        baseline = float(np.nanmedian(masked_airflow[:baseline_end]))
-        if np.isnan(baseline) or baseline == 0:
-            baseline = float(np.nanmean(masked_airflow))
-        if np.isnan(baseline):
-            baseline = 0.0
-
-        time_values = np.asarray(time_array, dtype=float)
-        if time_values.size:
-            pass
-            pass
-
-        for segment in sensor_off_segments:
-            start_sec = float(segment.get("start_sec", 0.0))
-            end_sec = float(segment.get("end_sec", 0.0))
-            if not time_values.size:
-                continue
-
-            direct_mask = (time_values >= start_sec) & (time_values <= end_sec)
-            if np.any(direct_mask):
-                masked_airflow[direct_mask] = baseline
-                pass
-                continue
-
-            # If the supplied time array is offset from the segment clock,
-            # fall back to a zero-based view for debugging and masking.
-            shifted_time_values = time_values - float(time_values[0])
-            shifted_mask = (shifted_time_values >= start_sec) & (shifted_time_values <= end_sec)
-            if np.any(shifted_mask):
-                masked_airflow[shifted_mask] = baseline
-                pass
-            else:
-                pass
-        return masked_airflow
-
-    def _detect_breathing_stopped_periods(self, min_duration_sec=60):
-        """Return detected apnea/hypopnea events that are long enough to flatten."""
-        segments = []
-        try:
-            result = getattr(self, "auto_rule_ai_result", None)
-            events = (result.get("events", []) if result else []) or []
-            for event in events:
-                try:
-                    start_sec = float(event.get("start_sec"))
-                    end_sec = float(event.get("end_sec"))
-                except (TypeError, ValueError):
-                    continue
-                if not (end_sec > start_sec):
-                    continue
-
-                label = canonical_event_label(
-                    event.get("final_label") or event.get("rule_label") or "REVIEW"
-                )
-                if label in ("REVIEW", "DE-SATURATION", "SATURATION"):
-                    continue
-
-                duration = end_sec - start_sec
-                if duration < min_duration_sec:
-                    continue
-
-                segments.append({
-                    "start_sec": start_sec,
-                    "end_sec": end_sec,
-                    "duration_sec": duration,
-                    "reason": f"breathing_stopped ({label})",
-                })
-                pass
-            pass
-        except Exception as error:
-            pass
-        return segments
 
     # Airflow "dead sensor" flatness test (display units, after enhancement).
     FLAT_AIRFLOW_P2P_MAX = 7.0

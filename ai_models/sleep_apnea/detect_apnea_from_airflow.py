@@ -73,7 +73,9 @@ def _enhance_airflow(values: np.ndarray, rate_hz: float) -> np.ndarray | None:
 SKIP_MINUTES = 2.0
 BASELINE_HOURLY_WINDOW_SEC = 3600.0
 MIN_EVENT_SEC = 10.0
-MAX_EVENT_SEC = 120.0
+# AASM has no upper limit on event length; this is only an artifact guard
+# (long flat airflow is more often a displaced sensor than a real apnea).
+MAX_EVENT_SEC = 240.0
 MIN_STABLE_OCCURRENCE = 30
 MIN_STABLE_OCCURRENCE_PERCENT = 5.0
 MIN_STABLE_OCCURRENCE_FLOOR = 10
@@ -85,7 +87,6 @@ CORE_MIN_SEC = 3.0
 EVENT_BOUNDARY_DROP_PERCENT = 30.0
 MERGE_GAP_SEC = 2.0
 PULSE_FLATLINE_STD_BPM = 1.5
-PULSE_FLATLINE_MIN_UNIQUE_RATIO = 0.05
 PULSE_HOLD_INTERVAL_SEC = 16.0
 PULSE_FLATLINE_MIN_HELD_VALUES = 3
 
@@ -113,7 +114,7 @@ def _pulse_looks_artifactual(
 # desaturation path is usable here.
 AASM_HYPOPNEA_DROP_PERCENT = 30.0
 AASM_HYPOPNEA_SPO2_DESAT_MIN = 3.0
-# Apnea (Obstructive/Central/Mixed): airflow reduced >=75%.
+# Apnea (Obstructive/Central/Mixed): airflow reduced >=90% (AASM) for >=10 s.
 AASM_APNEA_DROP_PERCENT = 90.0
 # Obstructive vs Central is decided by breathing effort (Thorax/Abdomen), not
 # by how deep the airflow drop is. ResMed-style two-threshold band: below
@@ -122,7 +123,8 @@ AASM_APNEA_DROP_PERCENT = 90.0
 # between the two is "borderline". A CSA verdict is only finalized if the
 # whole event's effort amplitude also clears the stricter
 # CENTRAL_APNEA_AMPLITUDE_CONFIRM_RATIO floor (ResMed's "Amplitude threshold
-# for central apnea") -- otherwise it is downgraded to MSA.
+# for central apnea"). NOTE: only used for the effort-agreement display; event
+# typing (OSA/CSA/MSA) is done in classify_apnea_effort_type.
 OBSTRUCTIVE_APNEA_EFFORT_THRESHOLD = 0.20
 CENTRAL_APNEA_EFFORT_THRESHOLD = 0.60
 CENTRAL_APNEA_AMPLITUDE_CONFIRM_RATIO = 0.08
@@ -131,14 +133,16 @@ CENTRAL_APNEA_AMPLITUDE_CONFIRM_RATIO = 0.08
 # breathing signal clearly stands above its own noise. The noise floor is measured
 # on the recording itself: a flat belt still reads a few counts of range in a 3 s
 # window, so an amplitude at that level says nothing about effort.
-EFFORT_NOISE_FLOOR_PERCENTILE = 10.0
 EFFORT_NOISE_MARGIN = 1.25
-EFFORT_MIN_BELT_SNR = 6.0
 # Adults: central apnea = apnea (>= MIN_EVENT_SEC) + absent effort. The pediatric 20 s / 3 pt extra rule is not used.
-UNTYPED_APNEA_LABEL = "BEST_GUESS"
 # If airflow meets the apnea rule but effort cannot type the event, score it
 # as OSA by the application's configured fallback and flag the assumption.
 _EFFORT_NOISE_COUNTS = 0.0
+# MSA (effort absent early, back late) is only called when it can be seen
+# reliably; otherwise the apnea stays OSA. Each third of the event must hold
+# a couple of breaths, and the belt must stand clearly above its own noise.
+MSA_MIN_EVENT_SEC = 20.0
+MSA_MIN_BELT_SNR = 5.0
 _SCORED_LABELS = {"OSA", "CSA", "MSA", "APNEA", "HYPOPNEA"}
 DESAT_DROP_PERCENT = 3.0
 DESAT_LINK_WINDOW_SEC = 45.0
@@ -146,9 +150,6 @@ HSA_DESAT_START_TOLERANCE_SEC = 1.0
 # SpO2 sensor dropout handling. A short no-signal interval makes a linked
 # desaturation unknown rather than proving that no desaturation occurred.
 SPO2_DROPOUT_MIN_SEC = 3.0
-SPO2_DROPOUT_EFFORT_MAX_RATIO = 0.60
-SPO2_DROPOUT_MAX_GAP_SEC = 10.0
-SPO2_DROPOUT_MIN_DECLINE_PT = 1.0
 DESAT_BASELINE_LOOKBACK_SEC = 60.0   # how far back the pre-desat baseline is taken
 # The fall must also be a fall against the RECENT level, not just against the
 # best value in the last minute. On a slow drift (99 -> 98 -> 97 -> 96 over a
@@ -220,10 +221,6 @@ def apply_analysis_parameters(values: dict[str, Any]) -> None:
         if key in _ADJUSTABLE_DEFAULTS:
             globals()[key] = value
 
-
-def reset_analysis_parameters() -> None:
-    """Restore all adjustable detection parameters to their built-in defaults."""
-    apply_analysis_parameters(_ADJUSTABLE_DEFAULTS)
 
 
 @dataclass
@@ -447,35 +444,6 @@ def stable_min_from_occurrence_band(
     return closest[0]
 
 
-def compute_pre_event_baseline(
-    time_sec: np.ndarray,
-    airflow: np.ndarray,
-    event_start_sec: float,
-    pre_event_window_sec: float = 120.0,
-    stability_cv_threshold: float = 0.25,
-    fallback_baseline: float | None = None,
-) -> tuple[float, str]:
-    """AASM-style baseline from the 2 minutes before event onset."""
-    window_mask = (time_sec >= event_start_sec - pre_event_window_sec) & (time_sec < event_start_sec)
-    window_airflow = airflow[window_mask]
-    if len(window_airflow) < 3:
-        return (float(fallback_baseline) if fallback_baseline else 0.0), "insufficient_data"
-
-    breath_indices, _ = find_peaks(window_airflow)
-    if len(breath_indices) == 0:
-        return float(np.nanmax(window_airflow)), "no_breaths_found"
-
-    breath_amplitudes = window_airflow[breath_indices]
-    mean_amp = float(np.mean(breath_amplitudes))
-    std_amp = float(np.std(breath_amplitudes))
-    cv = std_amp / mean_amp if mean_amp else 0.0
-
-    if cv <= stability_cv_threshold:
-        return mean_amp, "stable"
-
-    largest_three = np.sort(breath_amplitudes)[-3:] if len(breath_amplitudes) >= 3 else breath_amplitudes
-    return float(np.mean(largest_three)), "unstable"
-
 
 # ---------------------------------------------------------------------------
 # AASM amplitude engine (peak-to-trough, drift/DC-offset immune)
@@ -549,8 +517,6 @@ SENSOR_OFF_AIRFLOW_RATIO = 0.12
 SENSOR_OFF_ERRATIC_RATIO = 1.75
 SENSOR_OFF_THORAX_MIN_RATIO = 0.20
 SENSOR_OFF_MIN_DEAD_CORE_SEC = 30.0
-SENSOR_OFF_RECOVERY_STABLE_SEC = 5.0
-SENSOR_OFF_NORMAL_RATIO_BAND = (0.5, 1.4)
 SENSOR_OFF_REFERENCE_PERCENTILE = 90.0
 SENSOR_OFF_EVENT_OVERLAP_RATIO = 0.5
 LONG_EVENT_SENSOR_SUSPECT_SEC = 90.0
@@ -602,11 +568,9 @@ EFFORT_TREND_DECRESCENDO_RATIO = 0.70
 MOVEMENT_PAD_SEC = 5.0
 POSITION_FLICKER_MIN_CHANGES = 3
 MOVEMENT_MIN_OVERLAP_RATIO = 0.30
-REVIEW_CLUSTER_GAP_SEC = 60.0
 REVIEW_HYPOPNEA_MIN_DROP_PERCENT = 50.0
 NEAR_MISS_DESAT_MIN = 1.0
 NEAR_MISS_DESAT_MIN_MODERATE_DROP = 2.0
-REVIEW_SUSTAINED_SEC = 30.0
 SENSOR_OFF_ADJACENT_SEC = 60.0
 
 
@@ -854,27 +818,6 @@ def _rolling_aasm_baseline(
     baseline_grid = np.where(np.isfinite(baseline_grid), baseline_grid, global_fallback)
     return np.interp(np.arange(n, dtype=float), grid.astype(float), baseline_grid)
 
-
-def _refine_apnea_core(
-    core_start: int,
-    core_end: int,
-    drop_short: np.ndarray,
-    drop_threshold: float = AASM_APNEA_DROP_PERCENT,
-) -> tuple[int, int]:
-    """Re-measure a >=75% core using the SHORT-window drop array.
-
-    The core was found on the 5 s smoothed drop array, which loses ~2.5 s at
-    each edge of a flat stretch. Expanding outward on the 1 s array recovers
-    the true length so the AASM 10 s rule is applied to the real duration.
-    """
-    n = len(drop_short)
-    start = int(core_start)
-    end = int(core_end)
-    while start - 1 >= 0 and drop_short[start - 1] >= drop_threshold:
-        start -= 1
-    while end + 1 < n and drop_short[end + 1] >= drop_threshold:
-        end += 1
-    return start, end
 
 
 def _effort_breath_rate(segment: np.ndarray | None, baseline_amp: float, fs: float) -> float:
@@ -1213,28 +1156,6 @@ def _extend_boundary_through_flat(
     return start, end
 
 
-def _thoracoabdominal_paradox(
-    thorax_event: np.ndarray,
-    abdomen_event: np.ndarray,
-    fs: float = DEFAULT_SAMPLE_RATE_HZ,
-) -> bool:
-    """True when thorax and abdomen move OUT of phase during the event
-    (paradoxical breathing) -- the classic obstructive signature."""
-    if len(thorax_event) < 10 or len(abdomen_event) < 10:
-        return False
-    t = np.asarray(thorax_event, dtype=float)
-    a = np.asarray(abdomen_event, dtype=float)
-    # Remove slow belt drift so movement during the event, not belt sliding,
-    # determines the thorax/abdomen phase relationship.
-    window = max(3, int(round(fs * EFFORT_BREATH_WINDOW_SEC)))
-    t = t - pd.Series(t).rolling(window, center=True, min_periods=1).mean().to_numpy()
-    a = a - pd.Series(a).rolling(window, center=True, min_periods=1).mean().to_numpy()
-    denom = float(np.sqrt(np.nansum(t * t) * np.nansum(a * a)))
-    if denom <= 0:
-        return False
-    correlation = float(np.nansum(t * a) / denom)
-    return correlation <= -0.3
-
 
 def _segment_mask(mask: np.ndarray, time_sec: np.ndarray, min_event_sec: float) -> list[tuple[int, int, float]]:
     segments: list[tuple[int, int, float]] = []
@@ -1510,10 +1431,10 @@ def classify_apnea_effort_type(
     abdomen_baseline_amp: float,
     fs: float = DEFAULT_SAMPLE_RATE_HZ,
 ) -> str:
-    """Use the connected effort channel as a binary OSA / CSA discriminator.
+    """Type an apnea from the thorax/abdomen effort channel (AASM).
 
-    An apnea with continuing thorax or abdomen movement is OSA; an apnea with
-    no observed movement is CSA. This intentionally does not use the
+    No movement at all is CSA; effort absent at the start and present again at
+    the end (present or borderline) is MSA; continuing effort is OSA. This intentionally does not use the
     recording-wide SNR gate or an event-to-baseline effort-amplitude ratio.
     A missing effort channel is left untyped by the caller.
     """
@@ -1532,7 +1453,38 @@ def classify_apnea_effort_type(
         # baseline-ratio-based.
         return bool(np.count_nonzero(np.diff(values) != 0) >= 2)
 
-    return "OSA" if (has_movement(thorax_event) or has_movement(abdomen_event)) else "CSA"
+    if not (has_movement(thorax_event) or has_movement(abdomen_event)):
+        return "CSA"
+
+    # AASM mixed apnea: effort is absent in the initial portion of the event and
+    # resumes (is present) in the later portion. Compare the first and last
+    # third of the event; the middle third is left out as the transition.
+    # Doubt -> OSA: MSA needs a long enough event and a belt well above noise.
+    belt_amp = thorax_baseline_amp if thorax_baseline_amp > 0 else abdomen_baseline_amp
+    belt_snr = (
+        belt_amp / _EFFORT_NOISE_COUNTS if _EFFORT_NOISE_COUNTS > 0 else float("inf")
+    )
+    if len(reference) / max(fs, 1e-9) < MSA_MIN_EVENT_SEC or belt_snr < MSA_MIN_BELT_SNR:
+        return "OSA"
+    n = min(
+        len(a) for a in (thorax_event, abdomen_event) if a is not None
+    )
+    third = n // 3
+    if third >= max(3, int(round(2.0 * fs))):
+        def part(segment, lo, hi):
+            return None if segment is None else segment[lo:hi]
+
+        first_state = _effort_state(
+            part(thorax_event, 0, third), part(abdomen_event, 0, third),
+            thorax_baseline_amp, abdomen_baseline_amp, fs,
+        )
+        last_state = _effort_state(
+            part(thorax_event, n - third, n), part(abdomen_event, n - third, n),
+            thorax_baseline_amp, abdomen_baseline_amp, fs,
+        )
+        if first_state == "absent" and last_state != "absent":
+            return "MSA"
+    return "OSA"
 
 
 def _build_event_evidence(event: dict[str, Any]) -> list[str]:
@@ -1545,7 +1497,7 @@ def _build_event_evidence(event: dict[str, Any]) -> list[str]:
     if drop >= AASM_APNEA_DROP_PERCENT:
         tier = f"apnea tier (>={AASM_APNEA_DROP_PERCENT:.0f}%)"
     elif drop >= AASM_HYPOPNEA_DROP_PERCENT:
-        tier = "hypopnea tier (30-75%)"
+        tier = f"hypopnea tier ({AASM_HYPOPNEA_DROP_PERCENT:.0f}-{AASM_APNEA_DROP_PERCENT:.0f}%)"
     else:
         tier = "below hypopnea tier"
     if event.get("promoted_from_hypopnea"):
@@ -1728,29 +1680,6 @@ def _format_window_duration(duration_sec: float) -> str:
     return f"{seconds:.1f}s"
 
 
-def _build_hourly_baseline_array(
-    analysis_time: np.ndarray,
-    hourly_peak_baselines: list[dict[str, float | int | None]],
-) -> np.ndarray:
-    baseline_array = np.zeros(len(analysis_time), dtype=float)
-
-    for item in hourly_peak_baselines:
-        start_sec = float(item["start_sec"])
-        end_sec = float(item["end_sec"])
-        peak_value = float(item["peak_value"])
-        if str(item.get("window_type", "")) == "remainder":
-            window_mask = (analysis_time >= start_sec) & (analysis_time <= end_sec)
-        else:
-            window_mask = (analysis_time >= start_sec) & (analysis_time < end_sec)
-        baseline_array[window_mask] = peak_value
-
-    if len(baseline_array) > 0:
-        last_nonzero = next((value for value in baseline_array[::-1] if value > 0), 0.0)
-        if last_nonzero > 0:
-            baseline_array[baseline_array <= 0] = last_nonzero
-
-    return baseline_array
-
 
 def _write_text_report(result: dict[str, Any], recording_path: str | Path, output_dir: str | Path) -> Path:
     output_dir = Path(output_dir)
@@ -1859,41 +1788,6 @@ def _meets_active_event_rules(event: dict[str, Any], effort_classifiable: bool) 
         return False
     return True
 
-
-def _spo2_dropout_supports_hypopnea(time_sec, spo2, start_index, end_index):
-    """Return whether a nearby SpO2 dropout plausibly masks a desaturation."""
-    t = np.asarray(time_sec, dtype=float)
-    s = np.asarray(spo2, dtype=float)
-    start_sec = float(t[start_index])
-    end_sec = float(t[end_index])
-    link_end = end_sec + DESAT_LINK_WINDOW_SEC
-
-    window_mask = (t >= start_sec) & (t <= link_end)
-    if not np.any(window_mask):
-        return False
-    window_t = t[window_mask]
-    missing = ~np.isfinite(s[window_mask])
-    if not missing.any():
-        return False
-    dropout_start_sec = float(window_t[np.argmax(missing)])
-
-    if (dropout_start_sec - end_sec) > SPO2_DROPOUT_MAX_GAP_SEC:
-        return False
-
-    baseline_mask = (
-        (t >= start_sec - DESAT_BASELINE_LOOKBACK_SEC) & (t < start_sec) & np.isfinite(s)
-    )
-    recent_mask = (
-        (t >= dropout_start_sec - DESAT_RECENT_BASELINE_SEC)
-        & (t < dropout_start_sec)
-        & np.isfinite(s)
-    )
-    if not np.any(baseline_mask) or not np.any(recent_mask):
-        return False
-
-    pre_event_baseline = float(np.quantile(s[baseline_mask], DESAT_BASELINE_QUANTILE))
-    last_before_dropout = float(s[recent_mask][-1])
-    return (pre_event_baseline - last_before_dropout) >= SPO2_DROPOUT_MIN_DECLINE_PT
 
 
 def _raw_spo2_dip(time_sec, spo2, start_sec, end_sec):
@@ -2114,6 +2008,175 @@ def detect_desaturations(
 
     events.sort(key=lambda item: item["start_sec"])
     return events
+
+
+# ---------------------------------------------------------------------------
+# PSG-style desaturation post-processing (AASM + Noxturnal/Profusion/ABOSA)
+# One SpO2 drop is one event. A short SpO2/Pulse=0 artifact does not split it.
+# Single source of truth: the dashboard chart, the report desaturation index
+# and the ODI all count the events returned by detect_scored_desaturations().
+# ---------------------------------------------------------------------------
+DESAT_SPO2_VALID_RANGE = (50.0, 100.0)
+DESAT_ARTIFACT_BRIDGE_SEC = 10.0
+DESAT_RECOVERY_RISE = 2.0
+DESAT_MAX_FALL_RATE = 4.0
+DESAT_MAX_DURATION_SEC = 180.0
+
+def _desat_valid_mask(values):
+    values = np.asarray(values, dtype=float)
+    low, high = DESAT_SPO2_VALID_RANGE
+    return np.isfinite(values) & (values >= low) & (values <= high)
+
+
+def _desat_index(times, seconds):
+    return int(np.searchsorted(times, float(seconds), side="left"))
+
+
+def merge_split_desaturations(
+    desaturations,
+    times,
+    spo2,
+    max_gap_sec=DESAT_ARTIFACT_BRIDGE_SEC,
+    recovery_rise=DESAT_RECOVERY_RISE,
+):
+    """Merge adjacent desaturations when SpO2 did not recover between them."""
+    if not desaturations:
+        return []
+
+    times = np.asarray(times, dtype=float)
+    spo2 = np.asarray(spo2, dtype=float)
+    items = sorted(
+        (dict(desaturation) for desaturation in desaturations),
+        key=lambda desaturation: float(desaturation["start_sec"]),
+    )
+    merged = [items[0]]
+
+    for next_desaturation in items[1:]:
+        current = merged[-1]
+        gap = float(next_desaturation["start_sec"]) - float(current["end_sec"])
+        start_index = _desat_index(times, current["end_sec"])
+        end_index = min(
+            len(spo2),
+            _desat_index(times, next_desaturation["start_sec"]) + 1,
+        )
+        gap_values = spo2[start_index:end_index]
+        gap_values = gap_values[_desat_valid_mask(gap_values)]
+
+        try:
+            current_nadir = float(current.get("nadir_spo2"))
+        except (TypeError, ValueError):
+            current_nadir = float("nan")
+
+        no_recovery = (
+            gap_values.size == 0
+            or not np.isfinite(current_nadir)
+            or float(gap_values.max()) < current_nadir + float(recovery_rise)
+        )
+        if gap <= float(max_gap_sec) and no_recovery:
+            current["end_sec"] = max(
+                float(current["end_sec"]),
+                float(next_desaturation["end_sec"]),
+            )
+            try:
+                next_nadir = float(next_desaturation.get("nadir_spo2"))
+            except (TypeError, ValueError):
+                next_nadir = current_nadir
+            nadirs = [
+                value
+                for value in (current_nadir, next_nadir)
+                if np.isfinite(value)
+            ]
+            if nadirs:
+                current["nadir_spo2"] = min(nadirs)
+                try:
+                    current["drop_percent"] = (
+                        float(current.get("baseline_spo2")) - current["nadir_spo2"]
+                    )
+                except (TypeError, ValueError):
+                    pass
+            current["duration_sec"] = (
+                current["end_sec"] - float(current["start_sec"])
+            )
+            current["merged_parts"] = int(current.get("merged_parts", 1)) + 1
+        else:
+            merged.append(next_desaturation)
+
+    return merged
+
+
+def flag_desat_quality(
+    desaturations,
+    times,
+    spo2,
+    max_fall_rate=DESAT_MAX_FALL_RATE,
+    max_duration_sec=DESAT_MAX_DURATION_SEC,
+):
+    """Flag unusually fast (>4%/s) or unusually long desaturations for review."""
+    times = np.asarray(times, dtype=float)
+    spo2 = np.asarray(spo2, dtype=float)
+
+    for desaturation in desaturations:
+        start_index = _desat_index(times, float(desaturation["start_sec"]) - 5.0)
+        end_index = min(
+            len(spo2),
+            _desat_index(times, desaturation["end_sec"]) + 1,
+        )
+        segment = spo2[start_index:end_index]
+        segment_times = times[start_index:end_index]
+        valid_indices = np.flatnonzero(_desat_valid_mask(segment))
+        flags = []
+
+        if valid_indices.size >= 2:
+            inside = valid_indices[
+                segment_times[valid_indices] >= float(desaturation["start_sec"])
+            ]
+            nadir_index = (
+                inside[np.argmin(segment[inside])]
+                if inside.size
+                else valid_indices[-1]
+            )
+            before = valid_indices[valid_indices < nadir_index]
+            if before.size:
+                peak_value = segment[before].max()
+                fall_start = before[segment[before] >= peak_value].max()
+                fall_seconds = max(
+                    float(segment_times[nadir_index] - segment_times[fall_start]),
+                    1e-3,
+                )
+                fall_rate = (
+                    float(segment[fall_start] - segment[nadir_index]) / fall_seconds
+                )
+                desaturation["fall_rate_pct_per_sec"] = round(fall_rate, 2)
+                if fall_rate > float(max_fall_rate):
+                    flags.append("fall_rate_too_fast")
+
+        if (
+            float(desaturation["end_sec"]) - float(desaturation["start_sec"])
+            > float(max_duration_sec)
+        ):
+            flags.append("too_long")
+
+        desaturation["quality_flags"] = flags
+        desaturation["needs_review"] = bool(flags)
+
+    return desaturations
+
+
+def detect_scored_desaturations(
+    time_sec: np.ndarray,
+    spo2: np.ndarray,
+    drop_percent: float | None = None,
+) -> list[dict[str, Any]]:
+    """Desaturations exactly as shown on the dashboard: detected, merged, flagged."""
+    events = detect_desaturations(time_sec, spo2, drop_percent=drop_percent)
+    if not events:
+        return []
+    times = np.asarray(time_sec, dtype=float).reshape(-1)
+    values = np.asarray(spo2, dtype=float).reshape(-1)
+    count = min(times.size, values.size)
+    times, values = times[:count], values[:count]
+    merged = merge_split_desaturations(events, times, values)
+    return flag_desat_quality(merged, times, values)
 
 
 def _finalize_label(rule_label: str, ai_label: str | None, ai_confidence: float | None) -> str:
@@ -3474,6 +3537,13 @@ def detect_apnea_events_from_dataframe(
             })
         promoted_events.append(promoted_event)
     visible_events = [event.to_dict() for event in events] + promoted_events
+    # One name for hypopnea in everything the detector hands out: scoring
+    # uses "HYPOPNEA" internally and the review-promotion path uses "HSA",
+    # but they are the same event, so the output always says HSA.
+    for event in visible_events:
+        for key in ("rule_label", "final_label"):
+            if str(event.get(key) or "").upper() == "HYPOPNEA":
+                event[key] = "HSA"
     visible_events.sort(key=lambda event: (float(event["start_sec"]), float(event["end_sec"])))
     for event_id, event in enumerate(visible_events, start=1):
         event["event_id"] = event_id

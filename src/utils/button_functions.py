@@ -267,129 +267,11 @@ class ButtonFunctions:
         # Ensure menu appears directly below button without offset
         menu.exec_(global_pos)
     
-    def create_menu_bar(self):
-        """Create application menu bar with File and Help menus"""
-        menubar = self.parent.menuBar()
-        
-        # File Menu
-        file_menu = menubar.addMenu('File')
-        
-        new_action = QAction('New', self.parent)
-        new_action.setShortcut('Ctrl+N')
-        new_action.setStatusTip('Create new session')
-        new_action.triggered.connect(self.file_new)
-        file_menu.addAction(new_action)
-        
-        open_action = QAction('Open', self.parent)
-        open_action.setShortcut('Ctrl+O')
-        open_action.setStatusTip('Open existing file')
-        open_action.triggered.connect(self.file_open)
-        file_menu.addAction(open_action)
-        
-        save_action = QAction('Save', self.parent)
-        save_action.setShortcut('Ctrl+S')
-        save_action.setStatusTip('Save current session')
-        save_action.triggered.connect(self.file_save)
-        file_menu.addAction(save_action)
-        
-        file_menu.addSeparator()
-        
-        export_action = QAction('Export Data', self.parent)
-        export_action.setShortcut('Ctrl+E')
-        export_action.setStatusTip('Export monitoring data')
-        export_action.triggered.connect(self.file_export)
-        file_menu.addAction(export_action)
-        
-        file_menu.addSeparator()
-        
-        exit_action = QAction('Exit', self.parent)
-        exit_action.setShortcut('Ctrl+Q')
-        exit_action.setStatusTip('Exit application')
-        exit_action.triggered.connect(self.parent.close)
-        file_menu.addAction(exit_action)
-        
-        # Edit Menu
-        # edit_menu = menubar.addMenu('Edit')
-        # 
-        # undo_action = QAction('Undo', self.parent)
-        # undo_action.setShortcut('Ctrl+Z')
-        # undo_action.setStatusTip('Undo last action')
-        # undo_action.triggered.connect(self.edit_undo)
-        # edit_menu.addAction(undo_action)
-        # 
-        # redo_action = QAction('Redo', self.parent)
-        # redo_action.setShortcut('Ctrl+Y')
-        # redo_action.setStatusTip('Redo last action')
-        # redo_action.triggered.connect(self.edit_redo)
-        # edit_menu.addAction(redo_action)
-        # 
-        # edit_menu.addSeparator()
-        # 
-        # copy_action = QAction('Copy', self.parent)
-        # copy_action.setShortcut('Ctrl+C')
-        # copy_action.setStatusTip('Copy selection')
-        # copy_action.triggered.connect(self.edit_copy)
-        # edit_menu.addAction(copy_action)
-        # 
-        # paste_action = QAction('Paste', self.parent)
-        # paste_action.setShortcut('Ctrl+V')
-        # paste_action.setStatusTip('Paste from clipboard')
-        # paste_action.triggered.connect(self.edit_paste)
-        # edit_menu.addAction(paste_action)
-        # 
-        # Tools Menu
-        # tools_menu = menubar.addMenu('Tools')
-        # 
-        # 
-        # 
-        # settings_action = QAction('Settings', self.parent)
-        # settings_action.setShortcut('Ctrl+,')
-        # settings_action.setStatusTip('Open application settings')
-        # settings_action.triggered.connect(self.tools_settings)
-        # tools_menu.addAction(settings_action)
-        # 
-        # tools_menu.addSeparator()
-        # 
-        # data_import_action = QAction('Import Data', self.parent)
-        # data_import_action.setStatusTip('Import patient data')
-        # data_import_action.triggered.connect(self.tools_import_data)
-        # tools_menu.addAction(data_import_action)
-        # 
-        # data_analysis_action = QAction('Data Analysis', self.parent)
-        # data_analysis_action.setStatusTip('Open data analysis tools')
-        # data_analysis_action.triggered.connect(self.tools_data_analysis)
-        # tools_menu.addAction(data_analysis_action)
-        # 
-        # report_generator_action = QAction('Generate Report', self.parent)
-        # report_generator_action.setStatusTip('Generate report')
-        # report_generator_action.triggered.connect(self.tools_generate_report)
-        # tools_menu.addAction(report_generator_action)
-        # 
-        # Help Menu
-        help_menu = menubar.addMenu('Help')
-        # 
-        documentation_action = QAction('Documentation', self.parent)
-        documentation_action.setShortcut('F1')
-        documentation_action.setStatusTip('Open documentation')
-        documentation_action.triggered.connect(self.help_documentation)
-        help_menu.addAction(documentation_action)
-        # 
-        about_action = QAction('About', self.parent)
-        about_action.setStatusTip('About Sleep Sense')
-        about_action.triggered.connect(self.help_about)
-        help_menu.addAction(about_action)
-    
     # File Menu Actions
-    def file_new(self):
-        pass
         # TODO: Implement new session functionality
     
-    def file_open(self):
-        pass
         # TODO: Implement file open functionality
     
-    def file_save(self):
-        pass
         # TODO: Implement file save functionality
     
     # def file_export(self):
@@ -763,21 +645,6 @@ class ButtonFunctions:
         apnea_detector.apply_analysis_parameters(parameters)
         pass
 
-        # Hypopnea / Snoring / Desaturation / CSR tab values.
-        # Kept separate so the apnea detector only receives the constants it
-        # knows; they are applied only if the detector exposes a setter, and
-        # are always cached on the window for the rest of the app to read.
-        extra_parameters = dialog.get_extra_parameters()
-        if extra_parameters is not None:
-            self.parent.analysis_extra_parameters = extra_parameters
-            if monitor_chart is not None:
-                monitor_chart.analysis_extra_parameters = extra_parameters
-            if hasattr(apnea_detector, "apply_extra_analysis_parameters"):
-                try:
-                    apnea_detector.apply_extra_analysis_parameters(extra_parameters)
-                except Exception as extra_error:
-                    print(f"Extra analysis parameters not applied: {extra_error}")
-            pass
         msg_box = QMessageBox(self.parent)
         msg_box.setWindowFlags(msg_box.windowFlags() & ~Qt.WindowContextHelpButtonHint)
         msg_box.setWindowTitle("Analysis Parameters")
@@ -953,40 +820,6 @@ class ButtonFunctions:
             f"Sleep Sense\nSoftware version: {get_software_version()}",
         )
     
-    def help_recording_info(self):
-        pass
-        QMessageBox.information(self.parent, "Recording Info", "Recording information will be added here.")
-    
-    def help_device_info(self):
-        pass
-        QMessageBox.information(self.parent, "Device Info", "Device information will be added here.")
-    
-    def help_documentation(self):
-        pass
-        QMessageBox.information(self.parent, "Documentation", "Documentation will be added here.")
-    
-    def help_about(self):
-        QMessageBox.information(
-            self.parent,
-            "About Sleep Sense",
-            f"Sleep Sense\nSoftware version: {get_software_version()}",
-        )
-    
-    def file_load_data(self):
-        """Load PSG data from a binary recording using the file dialog."""
-        if not getattr(self.parent, "current_patient_db_id", None):
-            QMessageBox.warning(
-                self.parent,
-                "No Patient Selected",
-                "Please select a patient from the database before uploading data.",
-            )
-            return
-
-        if hasattr(self.parent, 'load_psg_data_from_file'):
-            self.parent.load_psg_data_from_file()
-        else:
-            QMessageBox.warning(self.parent, "Load Data", "Load data function not available")
-
     # def file_database(self):
     #     """Open patient database window - same as red database button"""
     #     # Check if parent has monitor_chart with selection active and block if needed
@@ -999,22 +832,6 @@ class ButtonFunctions:
     #     if hasattr(self.parent, 'open_database'):
     #         self.parent.open_database()
     #     else:
-    
-    def file_archive(self):
-        """Archive a selected file into an Archive folder with timestamp"""
-        path, _ = QFileDialog.getOpenFileName(self.parent, "Select file to archive", os.path.expanduser("~"))
-        if not path:
-            return
-        archive_dir = os.path.join(os.path.dirname(path), "Archive")
-        os.makedirs(archive_dir, exist_ok=True)
-        base = os.path.basename(path)
-        timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        dest = os.path.join(archive_dir, f"{timestamp}-{base}")
-        try:
-            shutil.move(path, dest)
-            QMessageBox.information(self.parent, "Archive", f"Archived to:\n{dest}")
-        except Exception as e:
-            QMessageBox.critical(self.parent, "Archive Error", str(e))
     
     # def file_save_report_locally(self):
     #     """Save current report HTML/text to a file chosen by the user"""
@@ -1075,21 +892,6 @@ class ButtonFunctions:
     #     if dlg.exec_() == QPrintDialog.Accepted:
     #         doc.print_(printer)
     #         QMessageBox.information(self.parent, "Print", "Print job sent.")
-    
-    def file_print_patient_instructions(self, mode='short'):
-        """Print built-in patient instruction templates"""
-        if mode == 'short':
-            text = "Patient Instructions (Short)\n\n- Follow the pre-sleep routine.\n- Avoid caffeine 6 hours before bedtime.\n- Contact support if symptoms persist."
-        else:
-            text = ("Patient Instructions (Full)\n\n"
-                    "- Follow the pre-sleep routine strictly.\n- Avoid caffeine, nicotine, and alcohol before bedtime.\n- Ensure a dark, cool and quiet bedroom.\n- Follow any device-specific instructions provided by your clinician.")
-        doc = QTextDocument()
-        doc.setPlainText(text)
-        printer = QPrinter()
-        dlg = QPrintDialog(printer, self.parent)
-        if dlg.exec_() == QPrintDialog.Accepted:
-            doc.print_(printer)
-            QMessageBox.information(self.parent, "Print", "Instructions sent to printer.")
     
     def file_duplicate(self):
         """Duplicate a chosen file next to the original with a timestamp suffix"""
@@ -1390,7 +1192,7 @@ class ReportSettingsDialog(QDialog):
         referral_radio_layout = QHBoxLayout()
         
         self.referral_always_radio = QRadioButton("always")
-        self.referral_ahi_radio = QRadioButton("AHI >= 5")
+        self.referral_ahi_radio = QRadioButton("REI >= 5")
         self.referral_always_radio.setChecked(True)
         
         referral_radio_layout.addWidget(self.referral_always_radio)
@@ -1574,15 +1376,6 @@ class EDFExportDialog(QDialog):
         self._set_all_checkboxes(self.event_checkboxes, True)
         QMessageBox.information(self, "Standard parameter", "Standard parameter loaded")
     
-    def get_export_settings(self):
-        """Get current export settings"""
-        selected_channels = [ch for ch, cb in self.channel_checkboxes.items() if cb.isChecked()]
-        selected_events = [ev for ev, cb in self.event_checkboxes.items() if cb.isChecked()]
-        return {
-            'channels': selected_channels,
-            'events': selected_events
-        }
-
 
 
 
@@ -1756,13 +1549,9 @@ class AnalysisParametersDialog(QDialog):
         self.tabs = QTabWidget()
 
         self.apnea_tab = QWidget()
-        self.hypopnea_tab = QWidget()
-        self.snoring_tab = QWidget()
         self.desaturation_tab = QWidget()
 
         self.tabs.addTab(self.apnea_tab, "Apnea")
-        self.tabs.addTab(self.hypopnea_tab, "Hypopnea")
-        self.tabs.addTab(self.snoring_tab, "Snoring")
         self.tabs.addTab(self.desaturation_tab, "Desaturation")
 
         apnea_layout = QVBoxLayout(self.apnea_tab)
@@ -1770,8 +1559,6 @@ class AnalysisParametersDialog(QDialog):
         apnea_layout.setSpacing(8)
         self.setup_apnea_tab(apnea_layout)
 
-        self.setup_hypopnea_tab()
-        self.setup_snoring_tab()
         self.setup_desaturation_tab()
 
         main_layout.addWidget(self.tabs)
@@ -1828,7 +1615,7 @@ class AnalysisParametersDialog(QDialog):
         central_effort_percent = float(current.get("CENTRAL_APNEA_EFFORT_THRESHOLD", 0.60)) * 100.0
         central_amplitude_percent = float(current.get("CENTRAL_APNEA_AMPLITUDE_CONFIRM_RATIO", 0.08)) * 100.0
         min_sec = current.get("MIN_EVENT_SEC", 10.0)
-        max_sec = current.get("MAX_EVENT_SEC", 120.0)
+        max_sec = current.get("MAX_EVENT_SEC", 240.0)
 
         def _severity_dot(severity):
             dot = QLabel()
@@ -1930,338 +1717,6 @@ class AnalysisParametersDialog(QDialog):
         layout.addWidget(duration_frame)
         layout.addStretch()
 
-    def setup_hypopnea_tab(self):
-        """Setup the hypopnea tab."""
-        layout = QVBoxLayout(self.hypopnea_tab)
-
-        classic_group = QGroupBox("Classic definition")
-        classic_layout = QVBoxLayout()
-
-        row1 = QHBoxLayout()
-        row1.addWidget(QLabel("Threshold:"))
-        self.hypopnea_classic_threshold = QLineEdit("50")
-        self.hypopnea_classic_threshold.setFixedWidth(50)
-        row1.addWidget(self.hypopnea_classic_threshold)
-
-        row1.addWidget(QLabel("%  [1-90]   = flow reduction of"))
-
-        self.hypopnea_classic_flow_reduction = QLineEdit("50")
-        self.hypopnea_classic_flow_reduction.setFixedWidth(50)
-        row1.addWidget(self.hypopnea_classic_flow_reduction)
-
-        row1.addWidget(QLabel("%"))
-        row1.addStretch()
-
-        classic_layout.addLayout(row1)
-        classic_group.setLayout(classic_layout)
-        layout.addWidget(classic_group)
-
-        aasm_group = QGroupBox("")
-        aasm_layout = QVBoxLayout()
-
-        row2 = QHBoxLayout()
-
-        self.hypopnea_aasm_checkbox = QCheckBox("AASM definition")
-        self.hypopnea_aasm_checkbox.setChecked(True)
-        row2.addWidget(self.hypopnea_aasm_checkbox)
-
-        row2.addSpacing(20)
-
-        row2.addWidget(QLabel("Threshold:"))
-        self.hypopnea_aasm_threshold = QLineEdit("70")
-        self.hypopnea_aasm_threshold.setFixedWidth(50)
-        row2.addWidget(self.hypopnea_aasm_threshold)
-
-        row2.addWidget(QLabel("%  [1-90]   = flow reduction of"))
-
-        self.hypopnea_aasm_flow_reduction = QLineEdit("30")
-        self.hypopnea_aasm_flow_reduction.setFixedWidth(50)
-        row2.addWidget(self.hypopnea_aasm_flow_reduction)
-
-        row2.addWidget(QLabel("%"))
-        row2.addStretch()
-
-        aasm_layout.addLayout(row2)
-
-        row3 = QHBoxLayout()
-        row3.addSpacing(30)
-        row3.addWidget(QLabel("Signal quality switch:"))
-
-        self.hypopnea_aasm_signal_quality = QLineEdit("5")
-        self.hypopnea_aasm_signal_quality.setFixedWidth(50)
-        row3.addWidget(self.hypopnea_aasm_signal_quality)
-
-        row3.addWidget(QLabel("[0-20]"))
-        row3.addStretch()
-
-        aasm_layout.addLayout(row3)
-
-        aasm_group.setLayout(aasm_layout)
-        layout.addWidget(aasm_group)
-
-        duration_group = QGroupBox("")
-        duration_layout = QHBoxLayout()
-
-        duration_layout.addWidget(QLabel("Min. duration:"))
-        self.hypopnea_min_duration = QLineEdit("10")
-        self.hypopnea_min_duration.setFixedWidth(50)
-        duration_layout.addWidget(self.hypopnea_min_duration)
-
-        duration_layout.addWidget(QLabel("s  [1-20]"))
-        duration_layout.addSpacing(30)
-
-        duration_layout.addWidget(QLabel("Max. duration:"))
-        self.hypopnea_max_duration = QLineEdit("100")
-        self.hypopnea_max_duration.setFixedWidth(50)
-        duration_layout.addWidget(self.hypopnea_max_duration)
-
-        duration_layout.addWidget(QLabel("s  [1-120]"))
-        duration_layout.addStretch()
-
-        duration_group.setLayout(duration_layout)
-        layout.addWidget(duration_group)
-
-        resp_group = QGroupBox("")
-        resp_layout = QHBoxLayout()
-
-        resp_layout.addWidget(QLabel("Maximum respiratory mean time when linking apneas/hypopneas:"))
-
-        self.hypopnea_respiratory_mean_time = QLineEdit("1.0")
-        self.hypopnea_respiratory_mean_time.setFixedWidth(60)
-        resp_layout.addWidget(self.hypopnea_respiratory_mean_time)
-
-        resp_layout.addWidget(QLabel("s  [0.0 - 1.5]"))
-        resp_layout.addStretch()
-
-        resp_group.setLayout(resp_layout)
-        layout.addWidget(resp_group)
-
-        note = QLabel("Time value of 0 means linking is turned off")
-        note.setStyleSheet("color: gray; font-size: 11px;")
-        layout.addWidget(note)
-
-        layout.addStretch()
-
-    def get_extra_parameters(self):
-        """Get the non-Apnea tab values for app-level caching."""
-        try:
-            return {
-                "hypopnea": {
-                    "classic_threshold": float(self.hypopnea_classic_threshold.text()),
-                    "classic_flow_reduction": float(self.hypopnea_classic_flow_reduction.text()),
-                    "aasm_enabled": self.hypopnea_aasm_checkbox.isChecked(),
-                    "aasm_threshold": float(self.hypopnea_aasm_threshold.text()),
-                    "aasm_flow_reduction": float(self.hypopnea_aasm_flow_reduction.text()),
-                    "aasm_signal_quality_switch": float(self.hypopnea_aasm_signal_quality.text()),
-                    "min_duration": float(self.hypopnea_min_duration.text()),
-                    "max_duration": float(self.hypopnea_max_duration.text()),
-                    "respiratory_mean_time": float(self.hypopnea_respiratory_mean_time.text()),
-                },
-                "snoring": {
-                    "threshold": float(self.snoring_threshold.text()),
-                    "min_duration": max(0.3, float(self.snoring_min_duration.text())),
-                    "max_duration": float(self.snoring_max_duration.text()),
-                    "mean_time": float(self.snoring_mean_time.text()),
-                },
-                "desaturation": {
-                    "threshold": float(self.desaturation_threshold.text()),
-                },
-            }
-        except ValueError:
-            return None
-
-        # -------- Classic Definition --------
-        classic_group = QGroupBox("Classic definition")
-        classic_layout = QVBoxLayout()
-
-        row1 = QHBoxLayout()
-        row1.addWidget(QLabel("Threshold:"))
-        self.hypopnea_classic_threshold = QLineEdit("50")
-        self.hypopnea_classic_threshold.setFixedWidth(50)
-        row1.addWidget(self.hypopnea_classic_threshold)
-
-        row1.addWidget(QLabel("%  [1-90]   = flow reduction of"))
-
-        self.hypopnea_classic_flow_reduction = QLineEdit("50")
-        self.hypopnea_classic_flow_reduction.setFixedWidth(50)
-        row1.addWidget(self.hypopnea_classic_flow_reduction)
-
-        row1.addWidget(QLabel("%"))
-        row1.addStretch()
-
-        classic_layout.addLayout(row1)
-        classic_group.setLayout(classic_layout)
-        layout.addWidget(classic_group)
-
-        # -------- AASM Definition --------
-        aasm_group = QGroupBox("")
-        aasm_layout = QVBoxLayout()
-
-        row2 = QHBoxLayout()
-
-        self.hypopnea_aasm_checkbox = QCheckBox("AASM definition")
-        self.hypopnea_aasm_checkbox.setChecked(True)
-        row2.addWidget(self.hypopnea_aasm_checkbox)
-
-        row2.addSpacing(20)
-
-        row2.addWidget(QLabel("Threshold:"))
-        self.hypopnea_aasm_threshold = QLineEdit("70")
-        self.hypopnea_aasm_threshold.setFixedWidth(50)
-        row2.addWidget(self.hypopnea_aasm_threshold)
-
-        row2.addWidget(QLabel("%  [1-90]   = flow reduction of"))
-
-        self.hypopnea_aasm_flow_reduction = QLineEdit("30")
-        self.hypopnea_aasm_flow_reduction.setFixedWidth(50)
-        row2.addWidget(self.hypopnea_aasm_flow_reduction)
-
-        row2.addWidget(QLabel("%"))
-        row2.addStretch()
-
-        aasm_layout.addLayout(row2)
-
-        # Signal quality row
-        row3 = QHBoxLayout()
-        row3.addSpacing(30)
-        row3.addWidget(QLabel("Signal quality switch:"))
-
-        self.hypopnea_aasm_signal_quality = QLineEdit("5")
-        self.hypopnea_aasm_signal_quality.setFixedWidth(50)
-        row3.addWidget(self.hypopnea_aasm_signal_quality)
-
-        row3.addWidget(QLabel("[0-20]"))
-        row3.addStretch()
-
-        aasm_layout.addLayout(row3)
-
-        aasm_group.setLayout(aasm_layout)
-        layout.addWidget(aasm_group)
-
-        # -------- Duration --------
-        duration_group = QGroupBox("")
-        duration_layout = QHBoxLayout()
-
-        duration_layout.addWidget(QLabel("Min. duration:"))
-        self.hypopnea_min_duration = QLineEdit("10")
-        self.hypopnea_min_duration.setFixedWidth(50)
-        duration_layout.addWidget(self.hypopnea_min_duration)
-
-        duration_layout.addWidget(QLabel("s  [1-20]"))
-
-        duration_layout.addSpacing(30)
-
-        duration_layout.addWidget(QLabel("Max. duration:"))
-        self.hypopnea_max_duration = QLineEdit("100")
-        self.hypopnea_max_duration.setFixedWidth(50)
-        duration_layout.addWidget(self.hypopnea_max_duration)
-
-        duration_layout.addWidget(QLabel("s  [1-120]"))
-
-        duration_layout.addStretch()
-
-        duration_group.setLayout(duration_layout)
-        layout.addWidget(duration_group)
-
-        # -------- Respiratory --------
-        resp_group = QGroupBox("")
-        resp_layout = QHBoxLayout()
-
-        resp_layout.addWidget(QLabel("Maximum respiratory mean time when linking apneas/hypopneas:"))
-
-        self.hypopnea_respiratory_mean_time = QLineEdit("1.0")
-        self.hypopnea_respiratory_mean_time.setFixedWidth(60)
-        resp_layout.addWidget(self.hypopnea_respiratory_mean_time)
-
-        resp_layout.addWidget(QLabel("s  [0.0 - 1.5]"))
-        resp_layout.addStretch()
-
-        resp_group.setLayout(resp_layout)
-        layout.addWidget(resp_group)
-
-        # Footer note
-        note = QLabel("Time value of 0 means linking is turned off")
-        note.setStyleSheet("color: gray; font-size: 11px;")
-        layout.addWidget(note)
-
-        layout.addStretch()
-    
-    def setup_snoring_tab(self):
-        layout = QVBoxLayout(self.snoring_tab)
-
-        main_row = QHBoxLayout()
-
-        # -------- LEFT COLUMN --------
-        left_col = QVBoxLayout()
-
-        # Row 1
-        row1 = QHBoxLayout()
-        row1.addWidget(QLabel("Threshold for\n-> snoring:"))
-
-        self.snoring_threshold = QLineEdit("6.0")
-        self.snoring_threshold.setFixedWidth(50)
-        self.snoring_threshold.setReadOnly(True)
-        row1.addWidget(self.snoring_threshold)
-
-        row1.addWidget(QLabel("%  [1.5 - 10.0]"))
-        row1.addStretch()
-        left_col.addLayout(row1)
-
-        # Row 2
-        row2 = QHBoxLayout()
-        row2.addWidget(QLabel("Min. length of a\nsnoring event:"))
-
-        self.snoring_min_duration = QLineEdit("0.3")
-        self.snoring_min_duration.setFixedWidth(50)
-        self.snoring_min_duration.setReadOnly(True)
-        row2.addWidget(self.snoring_min_duration)
-
-        row2.addWidget(QLabel("s  [>= 0.3]"))
-        row2.addStretch()
-        left_col.addLayout(row2)
-
-        # -------- RIGHT COLUMN --------
-        right_col = QVBoxLayout()
-
-        # Row 3
-        row3 = QHBoxLayout()
-        row3.addWidget(QLabel("Max. duration of a\nsnoring event:"))
-
-        self.snoring_max_duration = QLineEdit("5.0")
-        self.snoring_max_duration.setFixedWidth(50)
-        self.snoring_max_duration.setReadOnly(True)
-        row3.addWidget(self.snoring_max_duration)
-
-        row3.addWidget(QLabel("s  [2.0 - 5.0]"))
-        row3.addStretch()
-        right_col.addLayout(row3)
-
-        # Row 4
-        row4 = QHBoxLayout()
-        row4.addWidget(QLabel("Max. resp. snoring\nmean time:"))
-
-        self.snoring_mean_time = QLineEdit("0.5")
-        self.snoring_mean_time.setFixedWidth(50)
-        row4.addWidget(self.snoring_mean_time)
-
-        row4.addWidget(QLabel("s  [0.0 - 2.0]"))
-        row4.addStretch()
-        right_col.addLayout(row4)
-
-        # Add both columns
-        main_row.addLayout(left_col)
-        main_row.addSpacing(40)
-        main_row.addLayout(right_col)
-
-        layout.addLayout(main_row)
-
-        # -------- Bottom Note --------
-        note = QLabel("Time value of 0 means linking is turned off")
-        note.setStyleSheet("color: gray; font-size: 11px;")
-        layout.addWidget(note)
-
-        layout.addStretch()
-    
     def setup_desaturation_tab(self):
         layout = QVBoxLayout(self.desaturation_tab)
 
@@ -2332,7 +1787,7 @@ class AnalysisParametersDialog(QDialog):
         central_amplitude_percent = float(defaults.get("CENTRAL_APNEA_AMPLITUDE_CONFIRM_RATIO", 0.08)) * 100.0
         desat_percent = defaults.get("AASM_HYPOPNEA_SPO2_DESAT_MIN", 3.0)
         min_sec = defaults.get("MIN_EVENT_SEC", 10.0)
-        max_sec = defaults.get("MAX_EVENT_SEC", 120.0)
+        max_sec = defaults.get("MAX_EVENT_SEC", 240.0)
 
         self.hypopnea_threshold.setText(str(hypopnea_percent))
         self.apnea_threshold.setText(str(apnea_percent))
@@ -2345,20 +1800,7 @@ class AnalysisParametersDialog(QDialog):
         # The other tabs are reset here too. Resetting only the Apnea tab left
         # Hypopnea / Snoring / Desaturation showing whatever the user last
         # typed, so "Standard parameter" did not restore a standard setup.
-        self.hypopnea_classic_threshold.setText("50")
-        self.hypopnea_classic_flow_reduction.setText("50")
-        self.hypopnea_aasm_checkbox.setChecked(True)
-        self.hypopnea_aasm_threshold.setText("70")
-        self.hypopnea_aasm_flow_reduction.setText("30")
-        self.hypopnea_aasm_signal_quality.setText("5")
-        self.hypopnea_min_duration.setText("10")
-        self.hypopnea_max_duration.setText("100")
-        self.hypopnea_respiratory_mean_time.setText("1.0")
 
-        self.snoring_threshold.setText("6.0")
-        self.snoring_min_duration.setText("0.3")
-        self.snoring_max_duration.setText("5.0")
-        self.snoring_mean_time.setText("0.5")
 
         self.desaturation_threshold.setText(str(desat_percent))
 

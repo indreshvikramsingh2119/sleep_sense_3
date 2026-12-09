@@ -60,10 +60,10 @@ class ClickSeekSlider(QSlider):
 
 INTERPRETATION_DATA = {
     "General Findings": [
-        {"text": "Findings are consistent with no SLEEP APNEA (AHI < 5)", "highlight": False},
-        {"text": "Findings are consistent with MILD SLEEP APNEA (AHI 5-14.9)", "highlight": True},
-        {"text": "Findings are consistent with MODERATE SLEEP APNEA (AHI 15-29.9)", "highlight": False},
-        {"text": "Findings are consistent with SEVERE SLEEP APNEA (AHI >= 30)", "highlight": False},
+        {"text": "Findings are consistent with no SLEEP APNEA (REI < 5)", "highlight": False},
+        {"text": "Findings are consistent with MILD SLEEP APNEA (REI 5-14.9)", "highlight": True},
+        {"text": "Findings are consistent with MODERATE SLEEP APNEA (REI 15-29.9)", "highlight": False},
+        {"text": "Findings are consistent with SEVERE SLEEP APNEA (REI >= 30)", "highlight": False},
     ],
     "Therapeutic Options": [
         {"text": "Initiate Auto PAP with pressure range 4 to 16 cm H2O with routine CPAP follow-up.", "highlight": False},
@@ -78,7 +78,7 @@ INTERPRETATION_DATA = {
     ],
 }
 
-MILD_APNEA_TEXT = "Findings are consistent with MILD SLEEP APNEA (AHI 5-14.9)"
+MILD_APNEA_TEXT = "Findings are consistent with MILD SLEEP APNEA (REI 5-14.9)"
 MILD_FOLLOWUP_TEXT = "Schedule an in-lab study or repeat the home sleep apnea test if clinically indicated."
 CHECKMARK_ICON_PATH = get_asset_path("icons/iconmonstr-check-mark-1.svg").replace("\\", "/")
 
@@ -417,9 +417,6 @@ class ScreenshotSelectionLabel(QLabel):
         rect = QRect(self.selection_start, self.selection_end).normalized()
         return rect.intersected(self.pixmap().rect())
 
-    def has_selection(self):
-        return self.selection_rect().width() > 5 and self.selection_rect().height() > 5
-
     def paintEvent(self, event):
         super().paintEvent(event)
         if self.selection_rect().isNull():
@@ -442,8 +439,6 @@ PATIENT_PANEL_OPEN_WIDTH = 300
 PATIENT_PANEL_SNAP_WIDTH = 240
 
 # Database icons stay invisible until Database is active.
-DATABASE_ICON_INACTIVE_OPACITY = 0.0
-
 
 class CollapsedPanelRail(QFrame):
     """Rail shown when the patient panel is collapsed."""
@@ -787,13 +782,6 @@ class ScreenshotOverlayWidget(QWidget):
         if cancel_rect.contains(pos):
             return "cancel"
         return None
-
-    def _update_cursor_for_pos(self, pos):
-        action = self.mousePressInFooter(pos)
-        if action in ("capture", "cancel"):
-            self.setCursor(Qt.PointingHandCursor)
-        else:
-            self.setCursor(Qt.CrossCursor)
 
     def mousePressEvent(self, event):
         action = self.mousePressInFooter(event.pos())
@@ -2679,31 +2667,6 @@ class SleepSenseDashboard(QMainWindow):
                         return {"time": payload.get("time"), "signals": signals}
         return {}
 
-    def _report_valid_analysis_duration_sec(self):
-        """Return the valid analysed duration used to decide report readiness."""
-        duration_sec = 0.0
-        analysis_results = getattr(self.monitor_chart, "analysis_results", None) or {}
-        metadata = analysis_results.get("metadata", {}) if isinstance(analysis_results, dict) else {}
-        try:
-            duration_sec = float(metadata.get("sleep_duration_sec") or 0.0)
-        except (TypeError, ValueError):
-            duration_sec = 0.0
-
-        # Metrics are calculated in a worker after upload. The chart timeline
-        # is already available, so use it while that worker is still running.
-        if duration_sec <= 0.0:
-            try:
-                duration_sec = float(self.monitor_chart._get_playback_max_duration())
-            except (AttributeError, TypeError, ValueError):
-                duration_sec = 0.0
-
-        detector_result = getattr(self.monitor_chart, "auto_rule_ai_result", None) or {}
-        try:
-            sensor_off_sec = float(detector_result.get("sensor_off_total_sec") or 0.0)
-        except (AttributeError, TypeError, ValueError):
-            sensor_off_sec = 0.0
-        return max(0.0, duration_sec - sensor_off_sec)
-
     def open_medical_report(self):
         """Report button: run ONE report flow at a time.
 
@@ -3093,13 +3056,6 @@ class SleepSenseDashboard(QMainWindow):
             show_completed_message()
         return True
     
-    def open_signal_view(self):
-        """View live physiological signals"""
-        # Check if monitor chart has selection active and block if needed
-        if hasattr(self.monitor_chart, 'block_if_selection_active') and self.monitor_chart.block_if_selection_active():
-            return
-        
-        pass
         # TODO: Implement signal view logic
     
     def take_screenshot(self):
@@ -3224,20 +3180,6 @@ class SleepSenseDashboard(QMainWindow):
             except Exception:
                 pass
     
-    def create_menubar(self):
-        """Create menubar with File menu"""
-        menubar = self.menuBar()
-        menubar.setObjectName("mainMenuBar")
-        
-        # File menu
-        file_menu = menubar.addMenu('File')
-    
-    def start_auto_playback(self):
-        """Playback is intentionally manual only."""
-        if hasattr(self, "monitor_chart"):
-            self.monitor_chart.skip_next_auto_playback = False
-        pass
-
     def get_all_events_sorted(self):
         """Gather all events from dynamic_selections and sort chronologically"""
         all_events = []
@@ -3441,32 +3383,3 @@ class SleepSenseDashboard(QMainWindow):
         self.btn_next_event.setEnabled(True)
         self.btn_last_event.setEnabled(True)
         pass
-
-    def auto_load_psg_data(self):
-        """Keep startup neutral; graphs should come from the user-selected upload."""
-        pass
-    
-    def load_psg_data_from_file(self):
-        """Open file dialog to select and load PSG data file"""
-        if not getattr(self, "current_patient_db_id", None):
-            QMessageBox.warning(
-                self,
-                "No Patient Selected",
-                "Please select a patient from the database before uploading data.",
-            )
-            return
-
-        from PyQt5.QtWidgets import QFileDialog
-        
-        file_path, _ = QFileDialog.getOpenFileName(
-            self,
-            "Select PSG Data File",
-            "",
-            "SD PSG Files (*.smf *.bin *.dat *.sd *.raw *.psg);;All Files (*)"
-        )
-        
-        if file_path:
-            pass
-            self.monitor_chart.skip_next_auto_playback = True
-            self.monitor_chart.load_psg_data(file_path)
-            pass

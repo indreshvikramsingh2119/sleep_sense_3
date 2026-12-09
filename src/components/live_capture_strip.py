@@ -365,17 +365,6 @@ class LiveCaptureStrip:
             c.hide(); c.setParent(None); c.deleteLater()
         self.canvases, self.state, self._cur = [], "idle", None
 
-    @staticmethod
-    def _summary(values):
-        if not values:
-            return "n=0"
-        ordered = sorted(float(value) for value in values)
-        p95 = ordered[max(0, int(math.ceil(0.95 * len(ordered))) - 1)]
-        return (
-            f"n={len(ordered)} avg={sum(ordered) / len(ordered):.1f}ms "
-            f"p95={p95:.1f}ms max={ordered[-1]:.1f}ms"
-        )
-
     def _report_profile(self):
         if not self._profile or self._profile_reported:
             return

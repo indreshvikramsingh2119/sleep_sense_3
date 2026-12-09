@@ -50,9 +50,6 @@ CLASS_LABELS = {
     6: "Class 6: peak late, preceded by an earlier shelf",
     7: "Class 7: plateau through inspiration",
 }
-CLASS_ALWAYS_FL = {6, 7}
-CLASS_GATED = {2, 3, 45}
-
 # --- ATS 2017 Workshop Report (Pamidi/Redline/Rapoport et al., Ann Am
 # Thorac Soc 2017;14(7):1076-1085) inspiratory flow limitation (IFL)
 # algorithm -- replaces the old PMR/width/spread "pattern_1" gate as the
@@ -752,78 +749,6 @@ class FlWaveformWidget(QWidget):
         self.plot.sigXRangeChanged.connect(self._draw_overlays)
         self.hover = pg.SignalProxy(
             self.plot.scene().sigMouseMoved, rateLimit=30, slot=self._hover
-        )
-
-    def set_data(self, airflow_array, timestamps_ms, *, inhale_is_low=False, snoring=None):
-        """Show airflow and mark FL breaths with a consistent orientation."""
-        y = np.asarray(airflow_array, dtype=float)
-        self.inhale_is_low = bool(
-            inhale_is_low and FL_DETECT_ON_INHALE_SIDE and not FL_LEGACY_LOGIC
-        )
-        if self.inhale_is_low and np.isfinite(y).any():
-            y = 2.0 * float(np.nanmedian(y)) - y
-        t = np.asarray(timestamps_ms, dtype=float) / 1000.0
-        breaths = plateau_breaths(y, t, snoring=snoring)
-        self.y, self.t, self.breaths = y.copy(), t.copy(), breaths
-        self.starts = np.array([t[b["start"]] for b in breaths])
-        self.ends = np.array([t[b["end"]] for b in breaths])
-
-        connections = np.zeros(len(t), dtype=bool)
-        if len(t) > 1:
-            connections[:-1] = (
-                np.isfinite(y[:-1])
-                & np.isfinite(y[1:])
-                & (np.diff(t) <= 3 * np.median(np.diff(t)))
-            )
-        self.curve.setData(self.t, self.y, connect=connections)
-        self.plot.setToolTip("")
-        self.source_label.setText(
-            ("Inhale drawn UP (mirrored around the median) | " if self.inhale_is_low else "")
-            + f"Samples: {len(y):,} | Missing: {np.count_nonzero(~np.isfinite(y)):,} | "
-            f"FL candidates: {sum(b['kind'] == 'fl' for b in breaths)} | "
-            f"Potential IFL: {sum(b.get('ifl_status') == 'potential_ifl' for b in breaths)} | "
-            "Rule: ATS 2017 Workshop IFL algorithm (flat/scooped >= 75% of Ti "
-            "+ >= 2 supporting signs), amplitude >= 30% of baseline | "
-            "No smoothing or gap filling"
-        )
-        if len(t) > 1:
-            self.plot.setLimits(xMin=float(t[0]), xMax=float(t[-1]))
-            self.plot.setXRange(t[0], min(t[-1], t[0] + 30), padding=0)
-            self.plot.enableAutoRange(axis="y")
-        self._draw_overlays()
-
-    def load_from_file(self, path, *, timestamp_unit="ms"):
-        from ai_models.sleep_apnea.hybrid_pipeline_common import (
-            load_sleep_recording,
-            recording_to_dataframe,
-        )
-
-        if timestamp_unit not in ("ms", "s"):
-            raise ValueError("timestamp_unit must be 'ms' or 's'.")
-        recording = load_sleep_recording(path, preserve_recorded_airflow=True)
-        frame = recording_to_dataframe(recording)
-        if frame.empty or "airflow" not in frame:
-            raise ValueError("Recording has no airflow samples.")
-        timestamps = frame["timestamp"].to_numpy(dtype=float)
-        timestamps = (timestamps - timestamps[0]) * (
-            1000 if timestamp_unit == "s" else 1
-        )
-        inhale_is_low = False
-        if str(recording.get("source_format", "")) == "smf":
-            from src.utils.sd_record_reader import INSPIRATION_IS_LOW_AIRFLOW
-            inhale_is_low = bool(INSPIRATION_IS_LOW_AIRFLOW)
-        # SD snore packets are zero outside packets; legacy CSV snoring is a
-        # continuous intensity column and must not be used as ATS evidence.
-        snoring = None
-        if inhale_is_low and "snoring" in frame:
-            snoring = frame["snoring"].to_numpy()
-        self.set_data(
-            frame["airflow"].to_numpy(), timestamps,
-            inhale_is_low=inhale_is_low, snoring=snoring,
-        )
-        self.source_label.setText(
-            f"File: {Path(path).name} | Recorded timestamps: {timestamp_unit} | "
-            + self.source_label.text()
         )
 
     def _draw_overlays(self, *_args):

@@ -232,6 +232,3 @@ class AmplitudeAxisPropertiesDialog(QDialog):
         self.properties_changed.emit(self.properties)
         self.accept()
     
-    def get_current_properties(self):
-        """Get the current properties"""
-        return self.properties.copy()

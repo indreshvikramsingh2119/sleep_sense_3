@@ -1179,30 +1179,6 @@ class DatabaseWindow(QDialog):
 
         return True
 
-    def _count_patient_data(self, patient_db_id):
-        """How many recordings and reports are attached to this patient."""
-        session_count = 0
-        report_count = 0
-
-        try:
-            patient = self.db_manager.get_patient_by_id(patient_db_id)
-            if patient:
-                sessions = list_sessions(
-                    patient_id=(patient.get('patient_id') or None),
-                    patient_db_id=patient.get('id'),
-                )
-                session_count = len(sessions or [])
-        except Exception as error:
-            print(f"Could not count sessions for patient {patient_db_id}: {error}")
-
-        try:
-            reports = self.db_manager.get_patient_reports(patient_db_id)
-            report_count = len(reports or [])
-        except Exception as error:
-            print(f"Could not count reports for patient {patient_db_id}: {error}")
-
-        return session_count, report_count
-
     def _clear_dashboard_if_showing(self, deleted_patient_db_id):
         """Clear the dashboard if it is still showing the patient we deleted."""
         parent = self.parent()
@@ -1368,21 +1344,6 @@ class DatabaseWindow(QDialog):
                     }
                 """)
             msg_box.exec_()
-            
-    def handle_view(self):
-        """Handle View button click"""
-        selected_rows = []
-        if self.patients_table.selectedItems():
-            selected_rows = list(set(item.row() for item in self.patients_table.selectedItems()))
-        elif self.records_table.selectedItems():
-            selected_rows = list(set(item.row() for item in self.records_table.selectedItems()))
-        elif self.reports_table.selectedItems():
-            selected_rows = list(set(item.row() for item in self.reports_table.selectedItems()))
-            
-        if selected_rows:
-            pass
-        else:
-            pass
             
     def _get_selected_patient_rows(self):
         """Return visible patient rows selected for a delete operation."""

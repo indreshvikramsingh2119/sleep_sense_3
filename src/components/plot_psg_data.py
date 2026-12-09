@@ -14,15 +14,8 @@ CHART_SIGNAL_MAPPING = {
     "Pulse": "pulse",
     "Body Movement": "body_movement",
 }
-CHART_ORDER = tuple(CHART_SIGNAL_MAPPING)
-
-BODY_POSITION_CODES = {
-    "supine": 0, "left": 1, "right": 2, "prone": 3,
-    "upright": 4, "unknown": 5,
-}
 BODY_POSITION_UNKNOWN = 5
 BODY_POSITION_TICKS = [(0, "S"), (1, "L"), (2, "R"), (3, "P"), (4, "U")]
-BODY_POSITION_NAMES = ["Supine", "Left", "Right", "Prone", "Upright"]
 BODY_POSITION_LABEL_TO_CODE = {
     "s": 0,
     "supine": 0,
@@ -87,7 +80,9 @@ AXIS_SMOOTH_FLAT_FRACTION = 0.25
 AXIS_SMOOTH_DEAD_FRACTION = 0.10
 AXIS_SMOOTH_FLAT_HOLD_SEC = 180.0
 AXIS_SMOOTH_REFERENCE_SEC = 60.0
-THORAX_DISPLAY_LOWPASS_HZ = 0.75
+THORAX_DISPLAY_LOWPASS_HZ = 0.75   # old low-pass, no longer used by the chart
+# Thorax (Effort) DISPLAY filter: band-pass keeps only the breathing band (6-30 breaths/min).
+THORAX_DISPLAY_BANDPASS_HZ = (0.1, 0.5)
 
 # Fixed/fallback Y-axis settings for the dashboard charts.
 BODY_POSITION_VIEW_MIN = -0.5

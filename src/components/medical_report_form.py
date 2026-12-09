@@ -24,11 +24,7 @@ from ..utils.runtime_config import get_configured_path
 
 ANALYSIS_JSON_DIR = get_configured_path("analysis_json_dir")
 CARD_BORDER_COLOR = colors.HexColor("#C9D5E3")
-CARD_GRID_COLOR = colors.HexColor("#E6ECF3")
-CARD_HEADER_BG = colors.HexColor("#E7F0F8")
-CARD_SUBHEADER_BG = colors.HexColor("#F7FAFD")
 CARD_TEXT_MUTED = colors.HexColor("#475569")
-CARD_ACCENT = colors.HexColor("#0B5E75")
 CARD_TITLE = colors.HexColor("#12344D")
 CARD_SECTION_TEXT = colors.HexColor("#0F172A")
 CARD_RADIUS = 10
@@ -69,9 +65,6 @@ class RoundedCard(Flowable):
         self.canv.restoreState()
 
 
-def _rounded_card(content, width, padding=6):
-    return RoundedCard(content, width=width, padding=padding, radius=CARD_RADIUS)
-
 
 # ============================================================================
 # BLOCK A -- report helpers (KPI tiles, AHI scale, footer canvas)
@@ -84,11 +77,6 @@ REPORT_INK = colors.HexColor("#1c2431")
 REPORT_MUTE = colors.HexColor("#1c2431")
 REPORT_LINE = colors.HexColor("#d7dde6")
 REPORT_TINT = colors.HexColor("#f3f6fa")
-PDF_FIELD_LIMITS = {
-    "patient_name": 62, "patient_id": 20, "phone": 15, "city_state": 30,
-    "clinic": 40, "physician": 40, "status": 20, "history": 80, "comments": 80,
-    "weight": 8, "height": 8, "bmi": 6, "blood_pressure": 9, "custom_note": 600,
-}
 SEVERITY_COLORS = {
     "normal": colors.HexColor("#3f7d20"),
     "borderline low": colors.HexColor("#b45309"),
@@ -107,8 +95,6 @@ EVENT_ROW_COLORS = {
     "Hypopnea Index (HI)": colors.HexColor("#3f7d20"),
     "Apnea Index (AI)": colors.HexColor("#1d3a6b"),
 }
-SCORING_NOTE = "Scoring: AASM-based thresholds; hypopnea uses the 3% desaturation rule"
-
 
 def _severity_color(label):
     return SEVERITY_COLORS.get(str(label or "").strip().lower(), REPORT_MUTE)
@@ -213,7 +199,7 @@ def _ahi_scale_drawing(value, width):
     mx = x_of(float(value))
     d.add(Polygon([mx - 5, bar_y + bar_h + 7, mx + 5, bar_y + bar_h + 7, mx, bar_y + bar_h + 1],
                   fillColor=REPORT_INK, strokeColor=REPORT_INK))
-    d.add(String(min(mx + 8, width - 40), bar_y + bar_h + 18, f"AHI {float(value):.1f}",
+    d.add(String(min(mx + 8, width - 40), bar_y + bar_h + 18, f"REI {float(value):.1f}",
                  fontName="Helvetica-Bold", fontSize=8, fillColor=REPORT_INK))
     return d
 
@@ -498,19 +484,6 @@ def _text_or_dash(value):
     return text if text else "-"
 
 
-def _truncate_text(value, limit=120):
-    text = _text_or_dash(value)
-    if len(text) <= limit:
-        return text
-    return text[: max(0, limit - 1)].rstrip() + "…"
-
-
-def _patient_display_name(patient_data):
-    first_name = _text_or_dash(patient_data.get("first_name"))
-    last_name = _text_or_dash(patient_data.get("last_name"))
-    if first_name == "-" and last_name == "-":
-        return "-"
-    return f"{first_name} {last_name}".strip()
 
 
 def _get_section(analysis_results, section_name):
@@ -565,13 +538,6 @@ def _safe_float(value, default=0.0):
         return float(default)
 
 
-def _format_snoring_minutes(seconds):
-    minutes = max(0.0, _safe_float(seconds, 0.0)) / 60.0
-    return f"{minutes:.1f} minutes"
-
-
-def _format_snoring_percent(percent):
-    return f"{max(0.0, _safe_float(percent, 0.0)):.1f}%"
 
 
 def _snoring_level_label(percent):
@@ -588,286 +554,8 @@ def _snoring_level_label(percent):
     return "Severe"
 
 
-def _build_snoring_visual_section(snoring, styles, card_width=250):
-    percentage = min(100.0, max(0.0, _safe_float(snoring.get("snoring_percentage"), 0.0)))
-    total_duration_text = snoring.get("total_snoring_duration_display") or _format_snoring_minutes(snoring.get("total_snoring_duration_sec", 0.0))
-    percentage_text = snoring.get("snoring_percentage_display") or _format_snoring_percent(percentage)
-    episode_text = snoring.get("total_snoring_episodes_display", "0")
-    mean_duration_text = snoring.get("mean_snoring_duration_display", "0.0 sec")
-    severity_text = _snoring_level_label(percentage)
-
-    card_height = 112
-    content_center_x = card_width / 2.0
-    bar_x = 14
-    bar_y = 50
-    bar_width = 210
-    bar_height = 14
-    pointer_x = bar_x + (bar_width * (percentage / 100.0))
-    pointer_x = min(bar_x + bar_width - 3, max(bar_x + 3, pointer_x))
-    segment_width = bar_width / 5.0
-    fill_width = bar_width * (percentage / 100.0)
-
-    drawing = Drawing(card_width, card_height)
-    drawing.add(
-        Rect(
-            0,
-            0,
-            card_width,
-            card_height,
-            strokeColor=colors.HexColor("#CFCFCF"),
-            fillColor=colors.white,
-            strokeWidth=1,
-            rx=7,
-            ry=7,
-        )
-    )
-    drawing.add(
-        Rect(
-            0,
-            92,
-            card_width,
-            20,
-            strokeColor=None,
-            fillColor=CARD_HEADER_BG,
-            rx=7,
-            ry=7,
-        )
-    )
-    drawing.add(Rect(0, 92, card_width, 10, strokeColor=None, fillColor=CARD_HEADER_BG))
-    drawing.add(String(8, 98, "SNORING SUMMARY", fontName="Helvetica-Bold", fontSize=8.5, fillColor=colors.black))
-
-    title_font = "Helvetica-Bold"
-    title_font_size = 8.2
-    value_font = "Helvetica-Bold"
-    value_font_size = 9
-    percent_font = "Helvetica-Bold"
-    percent_font_size = 8.6
-    title_text = "Total Snoring Time:"
-    percent_text = f"({percentage_text})"
-
-    title_width = stringWidth(title_text, title_font, title_font_size)
-    value_width = stringWidth(total_duration_text, value_font, value_font_size)
-    percent_width = stringWidth(percent_text, percent_font, percent_font_size)
-    total_line_width = title_width + 6 + value_width + 4 + percent_width
-    total_line_start_x = max(8, content_center_x - (total_line_width / 2.0))
-
-    text_y = 78
-    drawing.add(String(total_line_start_x, text_y, title_text, fontName=title_font, fontSize=title_font_size, fillColor=colors.black))
-    drawing.add(String(total_line_start_x + title_width + 6, text_y, total_duration_text, fontName=value_font, fontSize=value_font_size, fillColor=CARD_ACCENT))
-    drawing.add(String(total_line_start_x + title_width + 6 + value_width + 4, text_y, percent_text, fontName=percent_font, fontSize=percent_font_size, fillColor=CARD_ACCENT))
-
-    segment_colors = ["#35A7A0", "#6CB68C", "#A8BA72", "#E7AA59", "#E36B6B"]
-    for index, segment_color in enumerate(segment_colors):
-        drawing.add(
-            Rect(
-                bar_x + (index * segment_width),
-                bar_y,
-                segment_width,
-                bar_height,
-                strokeColor=None,
-                fillColor=colors.HexColor(segment_color),
-            )
-        )
-
-    if fill_width > 0:
-        drawing.add(
-            Rect(
-                bar_x,
-                bar_y,
-                fill_width,
-                bar_height,
-                strokeColor=None,
-                fillColor=colors.Color(1, 1, 1, alpha=0.18),
-            )
-        )
-
-    drawing.add(
-        Polygon(
-            [
-                pointer_x, bar_y + bar_height + 2,
-                pointer_x - 5, bar_y + bar_height + 9,
-                pointer_x + 5, bar_y + bar_height + 9,
-            ],
-            strokeColor=colors.black,
-            fillColor=colors.black,
-        )
-    )
-
-    for tick in range(6):
-        tick_x = bar_x + (bar_width * tick / 5.0)
-        tick_label = f"{tick * 20}%"
-        drawing.add(String(tick_x - 2, 30, tick_label, fontName="Helvetica-Bold", fontSize=7, fillColor=colors.HexColor("#153F46")))
-    percent_label_x = min(bar_x + bar_width - 20, max(bar_x, pointer_x - 14))
-    drawing.add(String(percent_label_x, 14, percentage_text, fontName="Helvetica-Bold", fontSize=7.4, fillColor=CARD_ACCENT))
-
-    details_style = styles["BodyText"].clone("SnoringDetailsStyle")
-    details_style.fontName = "Helvetica"
-    details_style.fontSize = 7
-    details_style.leading = 8
-    details_style.textColor = colors.HexColor("#4A4A4A")
-
-    severity_style = styles["BodyText"].clone("SnoringSeverityStyle")
-    severity_style.fontName = "Helvetica"
-    severity_style.fontSize = 7
-    severity_style.leading = 8
-    severity_style.textColor = colors.HexColor("#4A4A4A")
-
-    severity_row = Paragraph(f"<b>Snoring Level:</b> <b>{severity_text}</b>", severity_style)
-
-    snoring_card = Table([[drawing], [Spacer(1, 4)], [severity_row]], colWidths=[card_width - 8])
-    snoring_card.setStyle(
-        TableStyle([
-            ("LEFTPADDING", (0, 0), (-1, -1), 0),
-            ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-            ("TOPPADDING", (0, 0), (-1, -1), 0),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
-        ])
-    )
-    return snoring_card
 
 
-def _build_snoring_parameter_table(snoring, table_width, styles):
-    """Render a compact medical-style snoring metrics table under the visual bar."""
-    body_style = styles["BodyText"].clone("SnoringParameterBody")
-    body_style.fontName = "Helvetica"
-    body_style.fontSize = 7.2
-    body_style.leading = 8.8
-    body_style.textColor = CARD_TEXT_MUTED
-
-    value_style = styles["BodyText"].clone("SnoringParameterValue")
-    value_style.fontName = "Helvetica-Bold"
-    value_style.fontSize = 7.2
-    value_style.leading = 8.8
-    value_style.textColor = CARD_ACCENT
-
-    def label_cell(text):
-        return Paragraph(_text_or_dash(text), body_style)
-
-    def value_cell(text):
-        return Paragraph(_text_or_dash(text), value_style)
-
-    table_data = [
-        ["SNORING PARAMETERS", ""],
-        [label_cell("Snoring Level"), value_cell(_snoring_level_label(_safe_float(snoring.get("snoring_percentage"), 0.0)))],
-        [label_cell("Percentage Of Snoring"), value_cell(snoring.get("snoring_percentage_display", "0.0 %"))],
-        [label_cell("Total Snoring Episodes"), value_cell(snoring.get("total_snoring_episodes_display", "0"))],
-        [label_cell("Total Duration With Snoring"), value_cell(snoring.get("total_snoring_duration_display", "0.0 sec"))],
-        [label_cell("Mean Duration Of Snoring"), value_cell(snoring.get("mean_snoring_duration_display", "0.0 sec"))],
-    ]
-
-    col_widths = [table_width * 0.60, table_width * 0.40]
-    table = Table(table_data, colWidths=col_widths)
-    table.setStyle(TableStyle([
-        ("GRID", (0, 0), (-1, -1), 0.5, CARD_GRID_COLOR),
-        ("SPAN", (0, 0), (-1, 0)),
-        ("BACKGROUND", (0, 0), (-1, 0), CARD_HEADER_BG),
-        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-        ("FONTSIZE", (0, 0), (-1, 0), 8.2),
-        ("TEXTCOLOR", (0, 0), (-1, 0), colors.black),
-        ("BACKGROUND", (0, 1), (-1, -1), colors.white),
-        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("ALIGN", (0, 0), (-1, 0), "LEFT"),
-        ("ALIGN", (0, 1), (0, -1), "LEFT"),
-        ("ALIGN", (1, 1), (1, -1), "LEFT"),
-        ("LEFTPADDING", (0, 0), (-1, -1), 6),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 6),
-        ("TOPPADDING", (0, 0), (-1, -1), 6),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
-    ]))
-    return table
-
-
-def _build_patient_information_rows(patient_data, styles):
-    cell_style = styles["BodyText"].clone("PatientCellStyle")
-    cell_style.fontName = "Helvetica"
-    cell_style.fontSize = 7.5
-    cell_style.leading = 8.5
-
-    def cell(value):
-        return Paragraph(_text_or_dash(value), cell_style)
-
-    return [
-        [Paragraph("<b>PATIENT INFORMATION</b>", cell_style), "", "", ""],
-        [cell("Patient Name"), cell(_patient_display_name(patient_data)), cell("Patient ID"), cell(patient_data.get("patient_id"))],
-        [cell("DOB"), cell(patient_data.get("dob")), cell("Gender"), cell(patient_data.get("gender"))],
-        [cell("Phone"), cell(patient_data.get("phone")), cell("City / State"), cell(patient_data.get("city_state"))],
-        [cell("Clinic"), cell(patient_data.get("clinic")), cell("Physician"), cell(patient_data.get("physician"))],
-        [cell("Weight"), cell(patient_data.get("weight")), cell("Height"), cell(patient_data.get("height"))],
-        [cell("BMI"), cell(patient_data.get("bmi")), cell("Blood Pressure"), cell(patient_data.get("blood_pressure"))],
-        [cell("Status"), cell(patient_data.get("status")), cell("Report Date"), cell(datetime.now().strftime("%d-%m-%Y"))],
-        [cell("History"), cell(_truncate_text(patient_data.get("history"), 120)), cell("Comments"), cell(_truncate_text(patient_data.get("comments"), 120))],
-    ]
-
-
-def _build_interpretation_card(report_context, styles, card_width):
-    interpretation = report_context.get("report_interpretation", {}) or {}
-    diagnosis = _text_or_dash(interpretation.get("diagnosis"))
-    findings = interpretation.get("findings", []) or []
-    recommendations = interpretation.get("recommendations", []) or []
-    manual_items = interpretation.get("manual_items", []) or []
-    custom_note = str(interpretation.get("custom_note") or "").strip()
-
-    body_style = styles["BodyText"].clone("InterpretationBody")
-    body_style.fontName = "Helvetica"
-    body_style.fontSize = 8
-    body_style.leading = 10
-    body_style.textColor = CARD_TEXT_MUTED
-
-    value_style = styles["BodyText"].clone("InterpretationValue")
-    value_style.fontName = "Helvetica-Bold"
-    value_style.fontSize = 8
-    value_style.leading = 10
-    value_style.textColor = CARD_ACCENT
-
-    findings_html = "<br/>".join(
-        f"• {str(item).replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')}"
-        for item in findings
-    ) or "• No additional findings available."
-    recommendations_html = "<br/>".join(
-        f"• {str(item).replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')}"
-        for item in recommendations
-    ) or "• No recommendations available."
-
-    manual_items_html = "<br/>".join(
-        f"â€¢ {str(item).replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')}"
-        for item in manual_items
-    )
-    manual_items_html = manual_items_html.replace("Ã¢â‚¬Â¢", "-").replace("â€¢", "-")
-    custom_note_html = (
-        custom_note.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
-        if custom_note else ""
-    )
-
-    table_rows = [
-        ["INTERPRETATION", ""],
-        [Paragraph("Diagnosis", body_style), Paragraph(diagnosis, value_style)],
-        [Paragraph("Findings", body_style), Paragraph(findings_html, body_style)],
-        [Paragraph("Recommendations", body_style), Paragraph(recommendations_html, body_style)],
-    ]
-    if manual_items_html:
-        table_rows.append([Paragraph("Selected Notes", body_style), Paragraph(manual_items_html, body_style)])
-    if custom_note_html:
-        table_rows.append([Paragraph("Custom Note", body_style), Paragraph(custom_note_html, body_style)])
-
-    table = Table(
-        table_rows,
-        colWidths=[card_width * 0.22, card_width * 0.78],
-    )
-    table.setStyle(TableStyle([
-        ("GRID", (0, 0), (-1, -1), 0.5, CARD_GRID_COLOR),
-        ("SPAN", (0, 0), (-1, 0)),
-        ("BACKGROUND", (0, 0), (-1, 0), CARD_HEADER_BG),
-        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-        ("FONTSIZE", (0, 0), (-1, 0), 8.5),
-        ("TEXTCOLOR", (0, 0), (-1, 0), colors.black),
-        ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ("BACKGROUND", (0, 1), (-1, -1), colors.white),
-        ("LEFTPADDING", (0, 0), (-1, -1), 6),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 6),
-        ("TOPPADDING", (0, 0), (-1, -1), 6),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
-    ]))
-    return table
 
 
 def generate_sleep_report(pdf_path=None, patient_data=None, analysis_results=None, dashboard_screenshot_path=None, report_context=None):
@@ -998,10 +686,10 @@ def generate_sleep_report(pdf_path=None, patient_data=None, analysis_results=Non
     kpi_gap = 10
     kpi_width = (page1_content_width - kpi_gap * 3) / 4.0
     kpi_row = Table([[
-        _kpi_tile("AHI", respiratory_summary.get("rei_display", respiratory_summary.get("ahi_rei_display", f"{ahi_value:.1f}")), "/h", ahi_sev, "&lt;5 normal", kpi_width),
+        _kpi_tile("REI", respiratory_summary.get("rei_display", respiratory_summary.get("ahi_rei_display", f"{ahi_value:.1f}")), "/h", ahi_sev, "&lt;5 normal", kpi_width),
         _kpi_tile("Min SpO2", min_spo2_txt, "%", min_spo2_sev, f"mean {oximetry.get('mean_spo2_display', '-')}%", kpi_width),
         _kpi_tile("ODI 3%", odi_txt, "/h", oximetry.get("odi3_severity", "Normal"), f"{oximetry.get('odi3_event_count_display', '0')} desats", kpi_width),
-        _kpi_tile("Hypoxic burden", hb_txt, "% min/h", oximetry.get("hb_severity", "Normal"), _hb_total_text(oximetry), kpi_width),
+        _kpi_tile("Hypoxic burden", hb_txt, "% min/h", oximetry.get("hb_severity", "Not high"), _hb_total_text(oximetry), kpi_width),
     ]], colWidths=[kpi_width + kpi_gap] * 3 + [kpi_width])
     kpi_row.setStyle(TableStyle([
         ('LEFTPADDING', (0,0), (-1,-1), 0), ('RIGHTPADDING', (0,0), (-1,-1), 0),
@@ -1052,7 +740,7 @@ def generate_sleep_report(pdf_path=None, patient_data=None, analysis_results=Non
     # ---------------- OSA SEVERITY SCALE ----------------
     scale_inner_w = page1_content_width - 32
     scale_note = report_context.get("severity_note") or ""
-    scale_rows = [[_section_title("OSA severity (AHI)", "Apnea + hypopnea events per hour of valid recording")],
+    scale_rows = [[_section_title("OSA severity (REI)", "Apnea + hypopnea events per hour of valid recording")],
                   [_ahi_scale_drawing(ahi_value, scale_inner_w)]]
     if scale_note:
         scale_rows.append([Paragraph(scale_note, _ps("ScaleNote", 7.5, REPORT_MUTE, leading=10))])
@@ -1116,11 +804,11 @@ def generate_sleep_report(pdf_path=None, patient_data=None, analysis_results=Non
         _event_line("Mixed Apneas", "Mixed apnea (MA)"),
         _event_line("Hypopnea Index (HI)", "Hypopnea Index (HI)"),
         _event_line("Apnea Index (AI)", "Apnea Index (AI)"),
-        ["Apnea + Hypopnea (AHI)", total_row.get("index_display", "0.0"), total_row.get("count_display", "0"),
+        ["Apnea + Hypopnea (REI)", total_row.get("index_display", "0.0"), total_row.get("count_display", "0"),
          total_row.get("mean_duration_display", "0.0"), total_row.get("max_duration_display", "0.0")]
         + [str(total_row.get("positions", {}).get(p, 0)) for p in positions],
         ["Time in position (min)", "", "", "", ""] + [_tip_minutes(time_in_position.get(p)) for p in positions],
-        ["AHI in position", "", "", "", ""] + [str(rei_in_position.get(p, "–")) for p in positions],
+        ["REI in position", "", "", "", ""] + [str(rei_in_position.get(p, "–")) for p in positions],
     ]
     resp_ratios = (0.30, 0.09, 0.08, 0.08, 0.08, 0.074, 0.074, 0.074, 0.074, 0.074)
     resp_table = Table(resp_data, colWidths=[page1_content_width * r for r in resp_ratios])
@@ -1234,7 +922,7 @@ def generate_sleep_report(pdf_path=None, patient_data=None, analysis_results=Non
         ("Max SpO2 during sleep", f"{oximetry.get('max_spo2_display', '-')} %"),
         ("ODI 3% | events", f"<b>{odi_txt} /h | {oximetry.get('odi3_event_count_display', '0')}</b>  {_sev(oximetry.get('odi3_severity', 'Normal'))}"),
         ("Hypoxic burden (total)", _hb_total_text(oximetry)),
-        ("HB index", f"<b>{hb_txt} % min/h</b>  {_sev(oximetry.get('hb_severity', 'Normal'))}"),
+        ("HB index", f"<b>{hb_txt} % min/h</b>  {_sev(oximetry.get('hb_severity', 'Not high'))}"),
         ("Longest desaturation", oximetry.get("longest_duration_display", oximetry.get("desat_max_sec_display", "-"))),
         ("Respiratory events used for HB", str(oximetry.get("hb_event_count", oximetry.get("total_count_event_display", "-")))),
         ("Time SpO2 &lt; 90%", _first(oximetry, "duration_below_90_display", default="-")),
@@ -1435,230 +1123,6 @@ def generate_sleep_report(pdf_path=None, patient_data=None, analysis_results=Non
         )
 
 
-def generate_sleep_report_pro(pdf_path=None):
-    """Generate professional sleep report format"""
-    if pdf_path is None:
-        pdf_path = _default_report_output_path("sleep_report_pro.pdf")
-
-    doc = SimpleDocTemplate(pdf_path, pagesize=A4)
-    styles = getSampleStyleSheet()
-    elements = []
-
-    # ---------------- HEADER ----------------
-    title = Paragraph("<b>SLEEP STUDY REPORT</b>", styles['Title'])
-    elements.append(title)
-    elements.append(Spacer(1, 12))
-
-    # ---------------- RECORDING INFORMATION ----------------
-    subtitle = Paragraph("<b>Recording Information</b>", styles['Heading2'])
-    elements.append(subtitle)
-    elements.append(Spacer(1, 8))
-
-    recording_data = [
-        ["Patient Name", "MD. JAWED ALAM", "Study Date", "7/28/2022"],
-        ["Sex", "M", "Device", "Alice NightOne"],
-        ["DOB", "2/3/1978", "Height", "5'10\""],
-        ["Age", "45 years", "BMI", "41.2"],
-        ["Physician", "Dr. Smith", "Study Type", "Type II"],
-        ["Referring", "Dr. Johnson", "Total Study Time", "479.9 min"],
-    ]
-
-    table = Table(recording_data, colWidths=[90, 140, 90, 140])
-    table.setStyle(TableStyle([
-        ('GRID', (0,0), (-1,-1), 0.5, colors.black),
-        ('BACKGROUND', (0,0), (-1,0), colors.lightblue),
-        ('ALIGN', (0,0), (-1,-1), 'LEFT'),
-        ('FONTNAME', (0,0), (-1,-1), 'Helvetica'),
-        ('FONTSIZE', (0,0), (-1,-1), 10)
-    ]))
-    elements.append(table)
-    elements.append(Spacer(1, 15))
-
-    # ---------------- RESPIRATORY ANALYSIS ----------------
-    subtitle = Paragraph("<b>Respiratory Analysis</b>", styles['Heading2'])
-    elements.append(subtitle)
-    elements.append(Spacer(1, 8))
-
-    resp_summary_data = [
-        ["Parameter", "Value", "Severity"],
-        ["AHI", "41.1 events/hour", "Severe"],
-        ["OAI", "5.7 events/hour", "Mild"],
-        ["CAI", "0.2 events/hour", "Normal"],
-        ["MAI", "33.9 events/hour", "Severe"],
-        ["Lowest SpO2", "76%", "Severe"],
-        ["Time SpO2 <90%", "30.2%", "Severe"],
-        ["Time SpO2 <85%", "4.9%", "Moderate"],
-    ]
-
-    table = Table(resp_summary_data, colWidths=[120, 120, 80])
-    table.setStyle(TableStyle([
-        ('GRID', (0,0), (-1,-1), 0.5, colors.black),
-        ('BACKGROUND', (0,0), (-1,0), colors.lightgrey),
-        ('ALIGN', (0,0), (-1,-1), 'LEFT'),
-        ('FONTNAME', (0,0), (-1,-1), 'Helvetica'),
-        ('FONTSIZE', (0,0), (-1,-1), 9),
-        ('TEXTCOLOR', (2,2), (-1,-1), colors.red if 'Severe' in str(['Severe']) else colors.black)
-    ]))
-    elements.append(table)
-    elements.append(Spacer(1, 15))
-
-    # ---------------- DETAILED EVENTS ----------------
-    subtitle = Paragraph("<b>Detailed Respiratory Events</b>", styles['Heading2'])
-    elements.append(subtitle)
-    elements.append(Spacer(1, 8))
-
-    detailed_events = [
-        ["Event Type", "Index", "Total Events", "Mean Duration", "Max Duration"],
-        ["Obstructive Apneas", "5.7", "39", "28.2 sec", "95 sec"],
-        ["Central Apneas", "0.2", "2", "10.5 sec", "11 sec"],
-        ["Mixed Apneas", "0.9", "6", "29.8 sec", "101 sec"],
-        ["Hypopneas", "33.9", "231", "21.0 sec", "56 sec"],
-    ]
-
-    table = Table(detailed_events, colWidths=[100, 80, 80, 80, 80])
-    table.setStyle(TableStyle([
-        ('GRID', (0,0), (-1,-1), 0.5, colors.black),
-        ('BACKGROUND', (0,0), (-1,0), colors.lightgrey),
-        ('ALIGN', (0,0), (-1,-1), 'CENTER'),
-        ('FONTNAME', (0,0), (-1,-1), 'Helvetica'),
-        ('FONTSIZE', (0,0), (-1,-1), 9)
-    ]))
-    elements.append(table)
-    elements.append(Spacer(1, 15))
-
-    # ---------------- CARDIAC ANALYSIS ----------------
-    subtitle = Paragraph("<b>Cardiac Analysis</b>", styles['Heading2'])
-    elements.append(subtitle)
-    elements.append(Spacer(1, 8))
-
-    cardiac_data = [
-        ["Parameter", "Value", "Reference Range"],
-        ["Mean Heart Rate", "87.8 bpm", "Normal: 60-100 bpm"],
-        ["Maximum Heart Rate", "106 bpm", "Normal: <100 bpm"],
-        ["Minimum Heart Rate", "73 bpm", "Normal: >60 bpm"],
-        ["Heart Rate Variability", "Normal", "Normal: Present"],
-    ]
-
-    table = Table(cardiac_data, colWidths=[120, 120, 120])
-    table.setStyle(TableStyle([
-        ('GRID', (0,0), (-1,-1), 0.5, colors.black),
-        ('BACKGROUND', (0,0), (-1,0), colors.lightgrey),
-        ('ALIGN', (0,0), (-1,-1), 'LEFT'),
-        ('FONTNAME', (0,0), (-1,-1), 'Helvetica'),
-        ('FONTSIZE', (0,0), (-1,-1), 9)
-    ]))
-    elements.append(table)
-    elements.append(Spacer(1, 15))
-
-    # ---------------- POSITIONAL ANALYSIS ----------------
-    subtitle = Paragraph("<b>Positional Analysis</b>", styles['Heading2'])
-    elements.append(subtitle)
-    elements.append(Spacer(1, 8))
-
-    position_data = [
-        ["Position", "Time (min)", "Percentage", "AHI"],
-        ["Supine", "145.2", "35.5%", "58.3"],
-        ["Right", "89.7", "21.9%", "32.1"],
-        ["Left", "112.4", "27.5%", "38.7"],
-        ["Prone", "61.6", "15.1%", "28.9"],
-    ]
-
-    table = Table(position_data, colWidths=[80, 80, 80, 80])
-    table.setStyle(TableStyle([
-        ('GRID', (0,0), (-1,-1), 0.5, colors.black),
-        ('BACKGROUND', (0,0), (-1,0), colors.lightgrey),
-        ('ALIGN', (0,0), (-1,-1), 'CENTER'),
-        ('FONTNAME', (0,0), (-1,-1), 'Helvetica'),
-        ('FONTSIZE', (0,0), (-1,-1), 9)
-    ]))
-    elements.append(table)
-    elements.append(Spacer(1, 15))
-
-    # ---------------- SUMMARY & RECOMMENDATIONS ----------------
-    subtitle = Paragraph("<b>Summary & Recommendations</b>", styles['Heading2'])
-    elements.append(subtitle)
-    elements.append(Spacer(1, 8))
-
-    summary_text = """
-    <b>Findings:</b><br/>
-    • Severe obstructive sleep apnea (AHI: 41.1 events/hour)<br/>
-    • Significant oxygen desaturation (Lowest SpO2: 76%)<br/>
-    • Poor sleep quality (Sleep Efficiency: 85.2%)<br/>
-    • Positional dependence noted (worse in supine position)<br/><br/>
-
-    <b>Recommendations:</b><br/>
-    • Immediate evaluation for CPAP therapy<br/>
-    • Weight loss program recommended (BMI: 41.2)<br/>
-    • Positional therapy may be beneficial<br/>
-    • Follow-up sleep study after 3 months of therapy<br/>
-    • Consider ENT evaluation for upper airway obstruction<br/>
-    """
-
-    elements.append(Paragraph(summary_text, styles['Normal']))
-    elements.append(Spacer(1, 20))
-
-    # ---------------- FOOTER ----------------
-    footer_text = "This report was generated on " + str(styles['Normal'].fontName) + " and is for medical professional use only."
-    elements.append(Paragraph(footer_text, styles['Normal']))
-
-    doc.build(elements)
-    pass
-    return os.path.abspath(pdf_path)
-
-
-def generate_sleep_report_summary(pdf_path=None):
-    """Generate summary sleep report format"""
-    if pdf_path is None:
-        pdf_path = _default_report_output_path("sleep_report_summary.pdf")
-
-    doc = SimpleDocTemplate(pdf_path, pagesize=A4)
-    styles = getSampleStyleSheet()
-    elements = []
-
-    # ---------------- HEADER ----------------
-    title = Paragraph("<b>SLEEP STUDY SUMMARY</b>", styles['Title'])
-    elements.append(title)
-    elements.append(Spacer(1, 12))
-
-    # ---------------- KEY METRICS ----------------
-    subtitle = Paragraph("<b>Key Metrics</b>", styles['Heading2'])
-    elements.append(subtitle)
-    elements.append(Spacer(1, 8))
-
-    key_metrics = [
-        ["Parameter", "Value", "Status"],
-        ["AHI", "41.1 events/hour", "❌ Severe"],
-        ["Sleep Efficiency", "85.2%", "⚠️ Borderline"],
-        ["Lowest SpO2", "76%", "❌ Severe"],
-        ["Total Sleep Time", "408.9 min", "✅ Normal"],
-        ["BMI", "41.2", "❌ Obese"],
-    ]
-
-    table = Table(key_metrics, colWidths=[120, 120, 80])
-    table.setStyle(TableStyle([
-        ('GRID', (0,0), (-1,-1), 0.5, colors.black),
-        ('BACKGROUND', (0,0), (-1,0), colors.lightgrey),
-        ('ALIGN', (0,0), (-1,-1), 'LEFT'),
-        ('FONTNAME', (0,0), (-1,-1), 'Helvetica'),
-        ('FONTSIZE', (0,0), (-1,-1), 10)
-    ]))
-    elements.append(table)
-    elements.append(Spacer(1, 15))
-
-    # ---------------- QUICK SUMMARY ----------------
-    quick_summary = """
-    <b>Diagnosis:</b> Severe Obstructive Sleep Apnea<br/><br/>
-    <b>Treatment Recommended:</b> CPAP Therapy<br/><br/>
-    <b>Follow-up Required:</b> Yes - within 2 weeks<br/><br/>
-    <b>Urgency:</b> High - Immediate treatment needed
-    """
-
-    elements.append(Paragraph(quick_summary, styles['Normal']))
-    elements.append(Spacer(1, 20))
-
-    doc.build(elements)
-    pass
-    return os.path.abspath(pdf_path)
 
 
 class PDFViewerWidget(QDialog):
@@ -1988,9 +1452,3 @@ class PDFViewerWidget(QDialog):
             "border-radius: 8px; padding: 28px; font-size: 13px; }"
         )
         self.pdf_pages_layout.addWidget(error_label, 0, Qt.AlignHCenter | Qt.AlignTop)
-
-    def set_pdf_path(self, pdf_path):
-        """Set a new PDF path and load it."""
-        self.pdf_path = pdf_path
-        if os.path.exists(pdf_path):
-            QTimer.singleShot(500, lambda: self.load_pdf(pdf_path))

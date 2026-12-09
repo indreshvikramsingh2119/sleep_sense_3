@@ -748,14 +748,6 @@ class PatientRecordForm(QDialog):
         group.setLayout(layout)
         return group
 
-    def _make_field_label(self, text, required=False):
-        """Create a consistent field label, with a required marker when needed."""
-        label_text = f"{text} *" if required else text
-        label = QLabel(label_text + ":")
-        if required:
-            label.setStyleSheet("color: #000000; font-weight: 600;")
-        return label
-
     def _remember_base_style(self, widget):
         """Store the widget's original stylesheet so validation can restore it."""
         self._base_styles[widget] = widget.styleSheet()

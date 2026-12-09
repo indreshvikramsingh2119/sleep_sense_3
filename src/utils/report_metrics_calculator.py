@@ -36,11 +36,34 @@ if str(_APP_ROOT) not in sys.path:
     sys.path.insert(0, str(_APP_ROOT))
 
 DESAT_SCORER_IMPORT_ERROR = None
-try:
-    from ai_models.sleep_apnea.detect_apnea_from_airflow import detect_desaturations
-except Exception as import_error:  # pragma: no cover - defensive fallback
-    detect_desaturations = None
-    DESAT_SCORER_IMPORT_ERROR = str(import_error)
+
+
+def _desat_scorer():
+    """Return detect_scored_desaturations, importing the detector lazily.
+
+    A module-level import is circular (the detector pulls in src.* modules that
+    reach this file), so it silently came back as None whenever the detector was
+    imported first -- e.g. by the chart -- and the report then fell back to a
+    plain "SpO2 < 90" count. Resolving it at call time avoids that.
+    """
+    global DESAT_SCORER_IMPORT_ERROR
+    try:
+        from ai_models.sleep_apnea.detect_apnea_from_airflow import detect_scored_desaturations
+        return detect_scored_desaturations
+    except Exception as import_error:  # pragma: no cover - defensive
+        DESAT_SCORER_IMPORT_ERROR = str(import_error)
+        print(f"[SleepSense] WARNING: desaturation scorer unavailable, using fallback: {import_error}")
+        return None
+
+
+def _live_desat_threshold() -> float:
+    """Desaturation threshold currently set in Analysis parameters (default 3%)."""
+    try:
+        from ai_models.sleep_apnea import detect_apnea_from_airflow as _detector
+        return float(_detector.DESAT_DROP_PERCENT)
+    except Exception:
+        return ODI_DEFAULT_THRESHOLD_PCT
+
 
 from .sample_rate import DEFAULT_SAMPLE_RATE_HZ
 from .recording_exclusions import exclusion_summary
@@ -70,7 +93,6 @@ HB_FALLBACK_WINDOW_SEC = (-15, 45)
 HB_MAX_SPO2_HOLD_SEC = 30.0  # longer SpO2 dropouts are not held/filled for HB
 HB_ENSEMBLE_MIN_DIP_PCT = 1.0  # averaged curve must dip at least this much to define the window
 HB_PEAK_RIPPLE_TOLERANCE_PCT = 0.15  # ripples smaller than this do not end the peak search
-DESATURATION_EVENT_DROP_PCT = HYPOXIC_BURDEN_MIN_DROP_PCT
 DESATURATION_EVENT_THRESHOLD_SPO2 = HYPOXIC_BURDEN_RECOVERY_THRESHOLD
 MIN_VALID_SPO2_PCT = 70.0
 MAX_VALID_SPO2_PCT = 100.0
@@ -87,12 +109,6 @@ def _as_float_array(values: Any) -> np.ndarray:
         return np.array([], dtype=float)
     return array[np.isfinite(array)]
 
-
-def _first_signal(signals: Dict[str, Any], names: Iterable[str]) -> np.ndarray:
-    for name in names:
-        if name in signals and signals[name] is not None:
-            return _as_float_array(signals[name])
-    return np.array([], dtype=float)
 
 
 def _aligned_sleep_mask(mask_values: Any, target_length: int) -> np.ndarray:
@@ -200,14 +216,25 @@ def _severity_from_ahi(ahi_value: float) -> str:
     return "Severe"
 
 
+SCORING_LIMITATIONS_NOTE = (
+    "Home sleep test (no EEG): index = respiratory events per hour of valid "
+    "recording (REI), not per hour of sleep (AHI). Scored per AASM: apnea "
+    "&ge;90% airflow drop, hypopnea &ge;30% drop with &ge;3% SpO2 desaturation "
+    "(arousal-based hypopneas cannot be scored, so REI may be underestimated). "
+    "Events longer than 240 s are not counted (artifact guard, not an AASM rule). "
+    "Hypoxic burden: only the published 73 %min/h high-risk cut-off is shown."
+)
+HB_HIGH_RISK_THRESHOLD = 73.0  # %min/h
+
+
 def _severity_from_hb_index(hb_index_value: float) -> str:
-    if hb_index_value < 5.0:
-        return "Normal"
-    if hb_index_value < 30.0:
-        return "Mild"
-    if hb_index_value < 70.0:
-        return "Moderate"
-    return "Severe"
+    """Hypoxic burden has no AASM severity bands.
+
+    The only published cut-off is Azarbarzin et al., Eur Heart J 2019: HB
+    >= 73 %min/h (upper tertile) marks high cardiovascular-mortality risk. Below
+    that we do not grade it, so no Mild/Moderate/Severe label is invented.
+    """
+    return "High" if hb_index_value >= HB_HIGH_RISK_THRESHOLD else "Not high"
 
 
 def _severity_from_odi(odi_value: float) -> str:
@@ -270,7 +297,7 @@ def _empty_hypoxic_metrics(status: str = "invalid", reason: str = "No valid SpO2
         "desaturation_index_display": "0.0",
         "hb_index": 0.0,
         "hb_index_display": "0.0 %min/h",
-        "hb_severity": "Normal",
+        "hb_severity": "Not high",
         "total_desats": 0,
         "total_desats_display": "0",
         "quality_status": status,
@@ -487,8 +514,9 @@ def calculate_hypoxic_burden_metrics(
     ] = np.nan
     time_axis = np.arange(aligned.size, dtype=float) * float(step_seconds)
 
-    if detect_desaturations is not None:
-        desat_events = detect_desaturations(time_axis, aligned)
+    scorer = _desat_scorer()
+    if scorer is not None:
+        desat_events = scorer(time_axis, aligned)
     else:  # Detector unavailable - keep the old absolute-threshold fallback.
         desat_events = [
             {"duration_sec": float((end_index - start_index) * float(step_seconds))}
@@ -754,9 +782,27 @@ def calculate_odi_metrics(
     min_event_samples = max(1, int(np.ceil(float(min_duration_sec) / float(step_seconds))))
     threshold_pct = float(threshold_pct)
 
-    event_count = 0
     series = np.asarray(spo2_values if spo2_values is not None else [], dtype=float).reshape(-1)
-    event_count = _count_odi_events(series, window_samples, min_event_samples, threshold_pct)
+    scorer = _desat_scorer()
+    if scorer is not None:
+        # Same scorer, merging and artifact limits as the dashboard and the
+        # desaturation index, so ODI and the desaturation count cannot disagree.
+        series_clean = series.copy()
+        series_clean[
+            ~np.isfinite(series_clean)
+            | (series_clean < MIN_VALID_SPO2_PCT)
+            | (series_clean > MAX_VALID_SPO2_PCT)
+        ] = np.nan
+        time_axis = np.arange(series_clean.size, dtype=float) * float(step_seconds)
+        # ODI keeps its own minimum duration (default 10 s): a 1-2 s oximeter
+        # blip is not counted, which stops noisy recordings from inflating ODI.
+        event_count = sum(
+            1
+            for event in scorer(time_axis, series_clean, drop_percent=threshold_pct)
+            if float(event.get("duration_sec", 0.0)) >= float(min_duration_sec)
+        )
+    else:
+        event_count = _count_odi_events(series, window_samples, min_event_samples, threshold_pct)
 
     valid_hours = float(valid_spo2.size * float(step_seconds)) / 3600.0
     odi_value = float(event_count / valid_hours) if valid_hours > 0 else 0.0
@@ -1108,7 +1154,7 @@ def calculate_sleep_metrics(
     valid_spo2 = np.array([], dtype=float)
     if spo2.size:
         hypoxic_metrics = calculate_hypoxic_burden_metrics(spo2, spo2_step_seconds)
-        odi_metrics = calculate_odi_metrics(spo2, spo2_step_seconds, threshold_pct=ODI_DEFAULT_THRESHOLD_PCT)
+        odi_metrics = calculate_odi_metrics(spo2, spo2_step_seconds, threshold_pct=_live_desat_threshold())
         valid_spo2, _quality = _filter_valid_spo2_samples(spo2, spo2_step_seconds)
         if hypoxic_metrics["quality_status"] != "valid":
             valid_spo2 = np.array([], dtype=float)
@@ -1227,7 +1273,7 @@ def calculate_sleep_metrics(
             "hypoxic_burden_display": "0.00 %-min",
             "hb_index": 0.0,
             "hb_index_display": "0.0 %min/h",
-            "hb_severity": "Normal",
+            "hb_severity": "Not high",
             "oximetry_quality_status": hypoxic_metrics["quality_status"],
             "oximetry_quality_reason": hypoxic_metrics["quality_reason"],
             "valid_spo2_ratio": hypoxic_metrics["valid_ratio"],
@@ -1792,6 +1838,7 @@ def calculate_report_context(
             "recording_end_sec": float(time_axis[-1]) if time_axis.size else sleep_duration_sec,
         },
         "respiratory_summary": summary,
+        "severity_note": SCORING_LIMITATIONS_NOTE,
         "report_interpretation": {
             "diagnosis": diagnosis,
             "severity": _severity_from_ahi(displayed_ahi_index),
